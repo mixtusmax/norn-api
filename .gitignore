@@ -13,8 +13,17 @@ Thumbs.db
 
 # Build & dependencies
 dist/
+web/dist/
 build/
 bin/
+data/
 coverage/
 node_modules/
 *.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.test
+*.out
+*.tsbuildinfo

@@ -1,0 +1,152 @@
+import { ReactNode, useEffect, useState } from 'react';
+import { UserProfile } from '../api/client';
+import { NornMark } from './Atmosphere';
+
+export type ScreenId =
+  | 'landing'
+  | 'auth'
+  | 'overview'
+  | 'channels'
+  | 'keys'
+  | 'models'
+  | 'logs'
+  | 'playground'
+  | 'settings';
+
+const NAV_GROUPS: Array<{ label: string; items: Array<[ScreenId, string]> }> = [
+  { label: 'Monitor', items: [['overview', 'Overview'], ['logs', 'Usage Logs']] },
+  { label: 'Build', items: [['playground', 'Playground'], ['models', 'Models & Pricing'], ['keys', 'API Keys']] },
+  { label: 'Infrastructure', items: [['channels', 'Channels & Routing'], ['settings', 'System Settings']] },
+];
+
+const ALL_JUMP: Array<[ScreenId, string]> = [
+  ['landing', 'Public Portal'],
+  ['overview', 'Overview'],
+  ['channels', 'Channels & Routing'],
+  ['keys', 'API Keys'],
+  ['models', 'Models & Pricing'],
+  ['logs', 'Usage Logs'],
+  ['playground', 'Playground'],
+  ['settings', 'System Settings'],
+];
+
+interface ShellProps {
+  title: string;
+  screen: ScreenId;
+  mode: 'dark' | 'light';
+  user: UserProfile;
+  onNav: (s: ScreenId) => void;
+  onToggleMode: () => void;
+  onLogout: () => void;
+  children: ReactNode;
+}
+
+export function Shell({ title, screen, mode, user, onNav, onToggleMode, onLogout, children }: ShellProps) {
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setCmdOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <div className="glass-shell">
+      <aside className="glass-sidebar glass glass-thick">
+        <div className="sb-brand">
+          <div className="sb-brand-l" onClick={() => onNav('landing')}>
+            <NornMark />
+            <span className="brand-title">Norn API</span>
+          </div>
+          <span className="pill-badge b-neutral mono">v1.0</span>
+        </div>
+
+        {NAV_GROUPS.map((g) => (
+          <div key={g.label}>
+            <div className="nav-group-label">{g.label}</div>
+            <div className="nav-list">
+              {g.items.map(([id, lbl]) => (
+                <button key={id} className={`nav-item ${screen === id ? 'active' : ''}`} onClick={() => onNav(id)}>
+                  <span>{lbl}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        <div className="sb-footer">
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{user.username}</div>
+            <div className="mono" style={{ fontSize: 11, color: 'var(--n-label-3)' }}>{user.role}</div>
+          </div>
+          <button className="btn btn-sm" onClick={onLogout}>Sign out</button>
+        </div>
+      </aside>
+
+      <div className="stage-col">
+        <header className="glass-topbar glass">
+          <span className="topbar-title">{title}</span>
+          <div className="topbar-right">
+            <button className="cmd-pill" onClick={() => setCmdOpen(true)}>
+              <span>Jump to view...</span>
+              <span className="kbd">⌘K</span>
+            </button>
+            <button
+              className="celestial-toggle"
+              onClick={onToggleMode}
+              aria-label="Toggle Day and Night mode"
+              title={mode === 'dark' ? 'Switch to Solarium Daylight' : 'Switch to Pure Abyss Night'}
+            >
+              <span className="celestial-thumb" />
+            </button>
+            <span className="pill-badge b-ok"><span className="beacon b-dot-ok" />Online</span>
+          </div>
+        </header>
+
+        <main className="content-body">{children}</main>
+
+        <nav className="ios-tabbar glass" aria-label="Mobile Navigation">
+          {([
+            ['overview', 'Overview'],
+            ['channels', 'Channels'],
+            ['keys', 'Keys'],
+            ['playground', 'Chat'],
+            ['logs', 'Logs'],
+          ] as Array<[ScreenId, string]>).map(([id, lbl]) => (
+            <button key={id} className={`ios-tab ${screen === id ? 'active' : ''}`} onClick={() => onNav(id)}>
+              {lbl}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {cmdOpen && (
+        <div className="cmd-overlay" onClick={() => setCmdOpen(false)}>
+          <div className="cmd-dialog glass" onClick={(e) => e.stopPropagation()}>
+            <input autoFocus className="cmd-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Jump to screen..." />
+            <div style={{ padding: 8 }}>
+              {ALL_JUMP.filter(([, lbl]) => lbl.toLowerCase().includes(query.toLowerCase())).map(([id, lbl]) => (
+                <button key={id} className="cmd-item" onClick={() => { onNav(id); setCmdOpen(false); setQuery(''); }}>
+                  <span>{lbl}</span>
+                  <span className="kbd">{id}</span>
+                </button>
+              ))}
+              <button className="cmd-item" onClick={() => { onToggleMode(); setCmdOpen(false); }}>
+                <span>Toggle Abyss Night / Solarium Daylight</span>
+                <span className="kbd">T</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

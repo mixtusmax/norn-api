@@ -1,0 +1,249 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mixtusmax/norn-api/internal/domain"
+	"github.com/mixtusmax/norn-api/internal/security"
+	"github.com/mixtusmax/norn-api/internal/storage"
+)
+
+type ctxKey string
+
+const ctxUserKey ctxKey = "auth_user"
+
+func userFromContext(ctx context.Context) (domain.User, bool) {
+	u, ok := ctx.Value(ctxUserKey).(domain.User)
+	return u, ok
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.authenticateSession(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxUserKey, u)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := userFromContext(r.Context())
+		if !u.Role.IsAdmin() {
+			writeError(w, http.StatusForbidden, "administrator role required")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (s *Server) authenticateSession(r *http.Request) (domain.User, bool) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return domain.User{}, false
+	}
+	ses, err := s.store.GetSessionByTokenHash(r.Context(), security.SHA256Hex(c.Value))
+	if err != nil || time.Now().UTC().After(ses.ExpiresAt) {
+		return domain.User{}, false
+	}
+	u, err := s.store.GetUserByID(r.Context(), ses.UserID)
+	if err != nil || !u.Active {
+		return domain.User{}, false
+	}
+	return u, true
+}
+
+func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	initialized, err := s.store.IsInitialized(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to check initialization state")
+		return
+	}
+	ws, _ := s.store.GetSettings(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"initialized": initialized,
+		"site_name":   ws.SiteName,
+	})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Username     string `json:"username"`
+		Email        string `json:"email"`
+		Password     string `json:"password"`
+		SiteName     string `json:"site_name"`
+		PublicOrigin string `json:"public_origin"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid setup payload")
+		return
+	}
+	username := strings.ToLower(strings.TrimSpace(body.Username))
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	if len(username) < 3 || len(username) > 48 || !strings.Contains(email, "@") {
+		writeError(w, http.StatusBadRequest, "valid username (3-48 chars) and email are required")
+		return
+	}
+	passHash, err := security.HashPassword(body.Password)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	user, err := s.store.CreateRootAdminOnce(r.Context(), domain.User{
+		ID:            security.GenerateID("usr"),
+		Username:      username,
+		Email:         email,
+		TenantGroup:   "enterprise",
+		PasswordHash:  passHash,
+		BalanceMicros: 100 * domain.MicrosPerUSD,
+	}, strings.TrimSpace(body.SiteName), strings.TrimSpace(body.PublicOrigin))
+	if err != nil {
+		if errors.Is(err, storage.ErrSetupCompleted) {
+			writeError(w, http.StatusForbidden, "initial setup has already been completed")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "setup failed")
+		return
+	}
+
+	if err := s.issueSessionCookie(w, r, user.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Login    string `json:"login"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid login payload")
+		return
+	}
+
+	ip := clientIP(r)
+	now := time.Now().UTC()
+	if ok, _ := s.limiter.Allow("login-ip:"+ip, 20, 5, now); !ok {
+		writeError(w, http.StatusTooManyRequests, "too many login attempts; please wait")
+		return
+	}
+	loginNorm := strings.ToLower(strings.TrimSpace(body.Login))
+	if ok, _ := s.limiter.Allow("login-acct:"+loginNorm, 10, 5, now); !ok {
+		writeError(w, http.StatusTooManyRequests, "too many login attempts; please wait")
+		return
+	}
+
+	user, err := s.store.GetUserByLogin(r.Context(), loginNorm)
+	if err != nil || !user.Active || !security.VerifyPassword(body.Password, user.PasswordHash) {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+
+	if err := s.issueSessionCookie(w, r, user.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		_ = s.store.DeleteSessionByTokenHash(r.Context(), security.SHA256Hex(c.Value))
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPS(r, s.cfg.PublicOrigin),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	u, _ := userFromContext(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+}
+
+func (s *Server) issueSessionCookie(w http.ResponseWriter, r *http.Request, userID string) error {
+	rawToken, tokenHash, err := security.GenerateSessionToken()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	exp := now.Add(7 * 24 * time.Hour)
+	if err := s.store.CreateSession(r.Context(), domain.AuthSession{
+		ID:        security.GenerateID("ses"),
+		UserID:    userID,
+		TokenHash: tokenHash,
+		UserAgent: truncate(r.UserAgent(), 200),
+		IPAddr:    clientIP(r),
+		ExpiresAt: exp,
+		CreatedAt: now,
+	}); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    rawToken,
+		Path:     "/",
+		Expires:  exp,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPS(r, s.cfg.PublicOrigin),
+	})
+	return nil
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func isHTTPS(r *http.Request, origin string) bool {
+	return r.TLS != nil || strings.HasPrefix(strings.ToLower(origin), "https://")
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
+}

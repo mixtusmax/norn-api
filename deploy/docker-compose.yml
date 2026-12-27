@@ -1,0 +1,25 @@
+services:
+  norn-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: norn-api
+    restart: unless-stopped
+    ports:
+      - "3080:3080"
+    environment:
+      NORN_ADDR: ":3080"
+      NORN_ENV: "production"
+      NORN_PUBLIC_ORIGIN: "${NORN_PUBLIC_ORIGIN:-http://localhost:3080}"
+      NORN_MASTER_KEY: "${NORN_MASTER_KEY:-replace-with-32-byte-random-secret-key}"
+      NORN_DATA_FILE: "/data/norn.db"
+    volumes:
+      - norn_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  norn_data:

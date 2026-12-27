@@ -1,0 +1,230 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mixtusmax/norn-api/internal/billing"
+	"github.com/mixtusmax/norn-api/internal/domain"
+	"github.com/mixtusmax/norn-api/internal/relay"
+	"github.com/mixtusmax/norn-api/internal/router"
+	"github.com/mixtusmax/norn-api/internal/security"
+)
+
+// defaultQuotaReserveMicros reserves $0.005 (5,000 micros) per in-flight capped call before exact post-stream settlement.
+const defaultQuotaReserveMicros int64 = 5_000
+
+func (s *Server) handleGatewayModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	models, err := s.store.ListModels(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list models")
+		return
+	}
+	data := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		data = append(data, map[string]any{
+			"id":       m.ID,
+			"object":   "model",
+			"owned_by": strings.ToLower(m.Provider),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+func (s *Server) handleGatewayChat(w http.ResponseWriter, r *http.Request) {
+	s.handleGatewayInvoke(w, r, domain.ProtocolOpenAIChat, "", false)
+}
+
+func (s *Server) handleGatewayResponses(w http.ResponseWriter, r *http.Request) {
+	s.handleGatewayInvoke(w, r, domain.ProtocolOpenAIResponses, "", false)
+}
+
+func (s *Server) handleGatewayMessages(w http.ResponseWriter, r *http.Request) {
+	s.handleGatewayInvoke(w, r, domain.ProtocolAnthropic, "", false)
+}
+
+func (s *Server) handleGatewayGemini(w http.ResponseWriter, r *http.Request) {
+	// Expected: /v1beta/models/{model}:generateContent or :streamGenerateContent
+	rest := strings.TrimPrefix(r.URL.Path, "/v1beta/models/")
+	parts := strings.SplitN(rest, ":", 2)
+	if len(parts) != 2 || parts[0] == "" {
+		writeError(w, http.StatusBadRequest, "invalid gemini model action path")
+		return
+	}
+	model := parts[0]
+	action := parts[1]
+	stream := action == "streamGenerateContent"
+	if action != "generateContent" && !stream {
+		writeError(w, http.StatusBadRequest, "unsupported gemini action")
+		return
+	}
+	s.handleGatewayInvoke(w, r, domain.ProtocolGemini, model, stream)
+}
+
+func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, proto domain.Protocol, pathModel string, forceStream bool) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	rawKey := extractGatewayKey(r)
+	if rawKey == "" {
+		writeError(w, http.StatusUnauthorized, "missing API key")
+		return
+	}
+	keyRec, err := s.store.LookupActiveAPIKeyByHash(r.Context(), security.SHA256Hex(rawKey))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
+		return
+	}
+
+	if ok, retryAfter := s.limiter.Allow("apikey:"+keyRec.ID, keyRec.RPMLimit, maxInt(1, keyRec.RPMLimit/10), time.Now().UTC()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(maxInt(1, int(retryAfter.Seconds())+1)))
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large or unreadable")
+		return
+	}
+
+	req, err := relay.DecodeRequest(proto, pathModel, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "malformed request payload")
+		return
+	}
+	if forceStream {
+		req.Stream = true
+	}
+	if err := security.ValidateModelID(req.Model); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if !security.MatchPattern(keyRec.AllowedModels, req.Model) {
+		writeError(w, http.StatusForbidden, "model not permitted for this API key")
+		return
+	}
+
+	// Atomic spend-cap pre-reservation (prevents TOCTOU concurrent overspend)
+	reserveMicros := int64(0)
+	if keyRec.CapMicros > 0 {
+		reserveMicros = defaultQuotaReserveMicros
+		if remaining := keyRec.CapMicros - keyRec.SpentMicros - keyRec.ReservedMicros; remaining > 0 && remaining < reserveMicros {
+			reserveMicros = remaining
+		}
+		if err := s.store.ReserveKeyQuota(r.Context(), keyRec.ID, reserveMicros); err != nil {
+			writeError(w, http.StatusPaymentRequired, "API key spend cap exceeded")
+			return
+		}
+	}
+
+	channels, err := s.store.ListChannels(r.Context())
+	if err != nil {
+		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		writeError(w, http.StatusInternalServerError, "failed to load channels")
+		return
+	}
+
+	ws, _ := s.store.GetSettings(r.Context())
+	retryBudget := ws.RetryBudget
+	if !ws.EnableFailover {
+		retryBudget = 0
+	}
+
+	candidates, err := router.RankCandidates(channels, router.SelectRequest{
+		Model:         req.Model,
+		Group:         keyRec.TenantGroup,
+		StickyKey:     keyRec.ID + ":" + req.Model,
+		MaxCandidates: retryBudget + 1,
+	})
+	if err != nil {
+		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
+	reqID := security.GenerateID("norn")
+	res := relay.Forward(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.box.Decrypt, s.recordChannelHealth)
+
+	pricing, _ := s.store.GetModel(context.Background(), req.Model)
+	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
+
+	// Settle using detached background context so abrupt client disconnect still releases quota reservation & logs usage
+	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	_ = s.store.AppendUsageLog(context.Background(), domain.UsageLog{
+		ID:               reqID,
+		CreatedAt:        time.Now().UTC(),
+		UserID:           keyRec.UserID,
+		APIKeyID:         keyRec.ID,
+		APIKeyName:       keyRec.Name,
+		Model:            req.Model,
+		ChannelID:        res.Channel.ID,
+		ChannelName:      res.Channel.Name,
+		InboundProtocol:  proto,
+		StatusCode:       res.StatusCode,
+		StatusLabel:      statusLabel(res.StatusCode, res.Retried),
+		Retried:          res.Retried,
+		TTFTMs:           res.TTFTMs,
+		DurationMs:       res.DurationMs,
+		InputTokens:      res.Usage.InputTokens,
+		CacheReadTokens:  res.Usage.CacheReadTokens,
+		CacheWriteTokens: res.Usage.CacheWriteTokens,
+		OutputTokens:     res.Usage.OutputTokens,
+		CostMicros:       costMicros,
+		ErrorSummary:     res.ErrorSummary,
+	})
+}
+
+func (s *Server) recordChannelHealth(ctx context.Context, ch domain.Channel, healthy bool, detail string, ttftMs int, cooldown *time.Time) {
+	bg := context.Background()
+	if healthy {
+		_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelHealthy, "Healthy", ttftMs, 0, nil)
+		return
+	}
+	_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelDegraded, detail, 0, ch.FailStreak+1, cooldown)
+}
+
+func extractGatewayKey(r *http.Request) string {
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	if k := strings.TrimSpace(r.Header.Get("x-api-key")); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(r.Header.Get("x-goog-api-key")); k != "" {
+		return k
+	}
+	return strings.TrimSpace(r.URL.Query().Get("key"))
+}
+
+func statusLabel(code int, retried bool) string {
+	if code == http.StatusOK && retried {
+		return "Retry → 200"
+	}
+	if code == http.StatusOK {
+		return "200 OK"
+	}
+	if code == 499 {
+		return "499 Aborted"
+	}
+	return fmt.Sprintf("%d Error", code)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

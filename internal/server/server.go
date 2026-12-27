@@ -1,0 +1,191 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mixtusmax/norn-api/internal/config"
+	"github.com/mixtusmax/norn-api/internal/security"
+	"github.com/mixtusmax/norn-api/internal/storage"
+)
+
+const sessionCookieName = "norn_session"
+
+// Server wires Norn API's multi-protocol gateway, authenticated console API, and SPA host.
+type Server struct {
+	cfg           config.Config
+	store         storage.Store
+	box           *security.SecretBox
+	limiter       *security.GCRALimiter
+	upstreamHTTP  *http.Client
+	probeHTTP     *http.Client
+	startedAt     time.Time
+	mux           *http.ServeMux
+}
+
+// New constructs a hardened HTTP Server ready to serve gateway & console traffic.
+func New(cfg config.Config, store storage.Store) (*Server, error) {
+	box, err := security.NewSecretBox(cfg.MasterKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
+		cfg:          cfg,
+		store:        store,
+		box:          box,
+		limiter:      security.NewGCRALimiter(),
+		upstreamHTTP: security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 0), // streaming uses request context
+		probeHTTP:    security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 10*time.Second),
+		startedAt:    time.Now().UTC(),
+		mux:          http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s, nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	if !strings.HasPrefix(r.URL.Path, "/v1/") && !strings.HasPrefix(r.URL.Path, "/v1beta/") {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'")
+	}
+
+	// Same-origin CSRF verification for state-changing console API requests
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") && isMutatingMethod(r.Method) {
+		if !s.checkSameOrigin(r) {
+			writeError(w, http.StatusForbidden, "cross-origin state-changing request rejected")
+			return
+		}
+	}
+
+	if s.cfg.MaxBodyBytes > 0 && r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) registerRoutes() {
+	// Public Health
+	s.mux.HandleFunc("/healthz", s.handleHealth)
+
+	// Multi-Protocol AI Gateway
+	s.mux.HandleFunc("/v1/models", s.handleGatewayModels)
+	s.mux.HandleFunc("/v1/chat/completions", s.handleGatewayChat)
+	s.mux.HandleFunc("/v1/responses", s.handleGatewayResponses)
+	s.mux.HandleFunc("/v1/messages", s.handleGatewayMessages)
+	s.mux.HandleFunc("/v1beta/models/", s.handleGatewayGemini)
+
+	// Auth & One-Time Setup
+	s.mux.HandleFunc("/api/v1/auth/setup/status", s.handleSetupStatus)
+	s.mux.HandleFunc("/api/v1/auth/setup", s.handleSetup)
+	s.mux.HandleFunc("/api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("/api/v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("/api/v1/auth/me", s.requireAuth(s.handleMe))
+
+	// Authenticated Console Management API
+	s.mux.HandleFunc("/api/v1/overview", s.requireAuth(s.handleOverview))
+	s.mux.HandleFunc("/api/v1/models", s.requireAuth(s.handleModels))
+	s.mux.HandleFunc("/api/v1/channels", s.requireAdmin(s.handleChannels))
+	s.mux.HandleFunc("/api/v1/channels/", s.requireAdmin(s.handleChannelByID))
+	s.mux.HandleFunc("/api/v1/keys", s.requireAuth(s.handleAPIKeys))
+	s.mux.HandleFunc("/api/v1/keys/", s.requireAuth(s.handleAPIKeyByID))
+	s.mux.HandleFunc("/api/v1/logs", s.requireAuth(s.handleLogs))
+	s.mux.HandleFunc("/api/v1/playground/invoke", s.requireAuth(s.handlePlaygroundInvoke))
+	s.mux.HandleFunc("/api/v1/settings", s.requireAdmin(s.handleSettings))
+
+	// SPA Static Frontend
+	s.mux.HandleFunc("/", s.handleSPA)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	dbStatus := "ok"
+	if err := s.store.Ping(r.Context()); err != nil {
+		dbStatus = "error"
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "degraded", "db": dbStatus})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"service":        "norn-api",
+		"version":        "1.0.0-cleanroom",
+		"db":             dbStatus,
+		"dialect":        s.store.Dialect(),
+		"uptime_seconds": int(time.Since(s.startedAt).Seconds()),
+	})
+}
+
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/v1beta/") {
+		writeError(w, http.StatusNotFound, "endpoint not found")
+		return
+	}
+	if s.cfg.WebDir != "" {
+		clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+		if !strings.HasPrefix(clean, "..") {
+			target := filepath.Join(s.cfg.WebDir, clean)
+			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				http.ServeFile(w, r, target)
+				return
+			}
+		}
+		index := filepath.Join(s.cfg.WebDir, "index.html")
+		if _, err := os.Stat(index); err == nil {
+			http.ServeFile(w, r, index)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":   s.cfg.SiteName,
+		"status": "running",
+		"health": "/healthz",
+	})
+}
+
+func (s *Server) checkSameOrigin(r *http.Request) bool {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs == "cross-site" {
+			return false
+		}
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true // non-browser clients (curl/tests)
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if pub, err := url.Parse(s.cfg.PublicOrigin); err == nil && strings.EqualFold(u.Host, pub.Host) {
+		return true
+	}
+	return false
+}
+
+func isMutatingMethod(m string) bool {
+	return m == http.MethodPost || m == http.MethodPut || m == http.MethodPatch || m == http.MethodDelete
+}
+
+func writeJSON(w http.ResponseWriter, code int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{
+		"error": map[string]any{
+			"message": msg,
+			"code":    code,
+		},
+	})
+}

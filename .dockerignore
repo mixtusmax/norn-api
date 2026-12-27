@@ -1,0 +1,15 @@
+.git
+.specify
+.agents
+specs
+bin
+data
+web/node_modules
+web/dist
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+coverage
