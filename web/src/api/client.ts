@@ -267,10 +267,25 @@ export const api = {
 
   logs: (model = '') => req<{ items: UsageLog[] }>(`/api/v1/logs?limit=50&model=${encodeURIComponent(model)}`),
 
-  invokePlayground: (payload: { model: string; prompt: string; system_prompt: string; temperature: number; max_tokens: number }) =>
+  invokePlayground: (payload: {
+    model: string;
+    prompt: string;
+    system_prompt: string;
+    image_url?: string;
+    tools?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
+    temperature: number;
+    max_tokens: number;
+  }) =>
     req<{
       id?: string;
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        finish_reason?: string;
+        message?: {
+          content?: string;
+          reasoning_content?: string;
+          tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>;
+        };
+      }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
     }>('/api/v1/playground/invoke', { method: 'POST', body: JSON.stringify({ ...payload, stream: false }) }),
 

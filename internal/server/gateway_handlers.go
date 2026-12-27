@@ -101,7 +101,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 
 	req, err := relay.DecodeRequest(proto, pathModel, body)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "malformed request payload")
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if forceStream {
@@ -113,6 +113,18 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	ws, _ := s.store.GetSettings(r.Context())
+	req.Pipeline = relay.PipelineOptions{
+		StrictToolSchema:         ws.StrictToolSchema,
+		StripReasoningLegacy:     ws.StripReasoningLegacy,
+		PreserveCacheBreakpoints: ws.PreserveCacheBreakpoints,
+	}
+	if req.Pipeline.StrictToolSchema && len(req.Tools) > 0 {
+		if err := relay.ValidateToolSchemas(req.Tools); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	requestedModel := req.Model
 	req.Model = resolveModelAlias(req.Model, ws)
 
@@ -191,6 +203,119 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		OutputTokens:     res.Usage.OutputTokens,
 		CostMicros:       costMicros,
 		ErrorSummary:     errSummary,
+	})
+}
+
+func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	rawKey := extractGatewayKey(r)
+	if rawKey == "" {
+		writeError(w, http.StatusUnauthorized, "missing API key")
+		return
+	}
+	keyRec, err := s.store.LookupActiveAPIKeyByHash(r.Context(), security.SHA256Hex(rawKey))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
+		return
+	}
+
+	if ok, retryAfter := s.limiter.Allow("apikey:"+keyRec.ID, keyRec.RPMLimit, maxInt(1, keyRec.RPMLimit/10), time.Now().UTC()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(maxInt(1, int(retryAfter.Seconds())+1)))
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large or unreadable")
+		return
+	}
+	req, err := relay.DecodeEmbeddingRequest(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := security.ValidateModelID(req.Model); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ws, _ := s.store.GetSettings(r.Context())
+	requestedModel := req.Model
+	req.Model = resolveModelAlias(req.Model, ws)
+
+	if !security.MatchPattern(keyRec.AllowedModels, req.Model) && !security.MatchPattern(keyRec.AllowedModels, requestedModel) {
+		writeError(w, http.StatusForbidden, "model not permitted for this API key")
+		return
+	}
+
+	reserveMicros := int64(0)
+	if keyRec.CapMicros > 0 {
+		reserveMicros = defaultQuotaReserveMicros
+		if remaining := keyRec.CapMicros - keyRec.SpentMicros - keyRec.ReservedMicros; remaining > 0 && remaining < reserveMicros {
+			reserveMicros = remaining
+		}
+		if err := s.store.ReserveKeyQuota(r.Context(), keyRec.ID, reserveMicros); err != nil {
+			writeError(w, http.StatusPaymentRequired, "API key spend cap exceeded")
+			return
+		}
+	}
+
+	channels, err := s.store.ListChannels(r.Context())
+	if err != nil {
+		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		writeError(w, http.StatusInternalServerError, "failed to load channels")
+		return
+	}
+
+	retryBudget := ws.RetryBudget
+	if !ws.EnableFailover {
+		retryBudget = 0
+	}
+	candidates, err := router.RankCandidates(channels, router.SelectRequest{
+		Model:         req.Model,
+		Group:         keyRec.TenantGroup,
+		StickyKey:     keyRec.ID + ":" + req.Model,
+		MaxCandidates: retryBudget + 1,
+	})
+	if err != nil {
+		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
+	reqID := security.GenerateID("norn")
+	res := relay.ForwardEmbeddings(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.box.Decrypt, s.recordChannelHealth)
+
+	pricing, _ := s.store.GetModel(context.Background(), req.Model)
+	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
+	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	errSummary := res.ErrorSummary
+	if ws.ZeroLogPIIRedaction && errSummary != "" {
+		errSummary = security.RedactPII(errSummary)
+	}
+	_ = s.store.AppendUsageLog(context.Background(), domain.UsageLog{
+		ID:              reqID,
+		CreatedAt:       time.Now().UTC(),
+		UserID:          keyRec.UserID,
+		APIKeyID:        keyRec.ID,
+		APIKeyName:      keyRec.Name,
+		Model:           req.Model,
+		ChannelID:       res.Channel.ID,
+		ChannelName:     res.Channel.Name,
+		InboundProtocol: domain.ProtocolOpenAIChat,
+		StatusCode:      res.StatusCode,
+		StatusLabel:     statusLabel(res.StatusCode, res.Retried),
+		Retried:         res.Retried,
+		TTFTMs:          res.TTFTMs,
+		DurationMs:      res.DurationMs,
+		InputTokens:     res.Usage.InputTokens,
+		CostMicros:      costMicros,
+		ErrorSummary:    errSummary,
 	})
 }
 

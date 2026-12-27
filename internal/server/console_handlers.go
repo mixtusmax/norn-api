@@ -434,12 +434,14 @@ func (s *Server) handlePlaygroundInvoke(w http.ResponseWriter, r *http.Request) 
 	}
 	u, _ := userFromContext(r.Context())
 	var body struct {
-		Model        string   `json:"model"`
-		SystemPrompt string   `json:"system_prompt"`
-		Prompt       string   `json:"prompt"`
-		Temperature  *float64 `json:"temperature"`
-		MaxTokens    int      `json:"max_tokens"`
-		Stream       bool     `json:"stream"`
+		Model        string                `json:"model"`
+		SystemPrompt string                `json:"system_prompt"`
+		Prompt       string                `json:"prompt"`
+		ImageURL     string                `json:"image_url"`
+		Tools        []relay.CanonicalTool `json:"tools"`
+		Temperature  *float64              `json:"temperature"`
+		MaxTokens    int                   `json:"max_tokens"`
+		Stream       bool                  `json:"stream"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Prompt) == "" {
 		writeError(w, http.StatusBadRequest, "prompt is required")
@@ -450,19 +452,51 @@ func (s *Server) handlePlaygroundInvoke(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	parts := []relay.ContentPart{{Type: "text", Text: body.Prompt}}
+	if img := strings.TrimSpace(body.ImageURL); img != "" {
+		mime, b64, isData, err := relay.ParseDataURIImage(img)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if isData {
+			parts = append(parts, relay.ContentPart{Type: "image_base64", MimeType: mime, Base64Data: b64})
+		} else {
+			if err := relay.ValidateImageURL(img); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			parts = append(parts, relay.ContentPart{Type: "image_url", ImageURL: img})
+		}
+	}
+
+	ws, _ := s.store.GetSettings(r.Context())
+	pipe := relay.PipelineOptions{
+		StrictToolSchema:         ws.StrictToolSchema,
+		StripReasoningLegacy:     ws.StripReasoningLegacy,
+		PreserveCacheBreakpoints: ws.PreserveCacheBreakpoints,
+	}
+	if pipe.StrictToolSchema && len(body.Tools) > 0 {
+		if err := relay.ValidateToolSchemas(body.Tools); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	req := relay.CanonicalRequest{
 		InboundProtocol: domain.ProtocolOpenAIChat,
-		Model:           strings.TrimSpace(body.Model),
+		OriginalModel:   strings.TrimSpace(body.Model),
+		Model:           resolveModelAlias(strings.TrimSpace(body.Model), ws),
 		SystemPrompt:    body.SystemPrompt,
-		Messages:        []relay.CanonicalMessage{{Role: "user", Content: body.Prompt}},
+		Messages:        []relay.CanonicalMessage{{Role: "user", Content: body.Prompt, Parts: parts}},
+		Tools:           body.Tools,
 		MaxTokens:       body.MaxTokens,
 		Temperature:     body.Temperature,
 		Stream:          body.Stream,
+		Pipeline:        pipe,
 	}
 
 	channels, _ := s.store.ListChannels(r.Context())
-	ws, _ := s.store.GetSettings(r.Context())
-	req.Model = resolveModelAlias(req.Model, ws)
 	retryBudget := ws.RetryBudget
 	if !ws.EnableFailover {
 		retryBudget = 0

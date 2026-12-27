@@ -80,6 +80,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/chat/completions", s.handleGatewayChat)
 	s.mux.HandleFunc("/v1/responses", s.handleGatewayResponses)
 	s.mux.HandleFunc("/v1/messages", s.handleGatewayMessages)
+	s.mux.HandleFunc("/v1/embeddings", s.handleGatewayEmbeddings)
 	s.mux.HandleFunc("/v1beta/models/", s.handleGatewayGemini)
 
 	// Auth & One-Time Setup

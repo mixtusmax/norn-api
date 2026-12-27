@@ -140,7 +140,13 @@ func Forward(
 		w.Header().Set("X-Norn-Channel", ch.Name)
 
 		if req.Stream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-			res := streamPassthrough(ctx, w, resp, ch, ttftMs, start, attempt > 0)
+			var res ForwardResult
+			if ch.Protocol == req.InboundProtocol {
+				stripSSE := ch.Protocol == domain.ProtocolOpenAIChat && req.Pipeline.StripReasoningLegacy
+				res = streamPassthrough(ctx, w, resp, ch, ttftMs, start, attempt > 0, stripSSE)
+			} else {
+				res = streamTranslate(ctx, w, resp, reqID, req, ch, ttftMs, start, attempt > 0)
+			}
 			_ = resp.Body.Close()
 			if !res.Aborted && recordHealth != nil {
 				recordHealth(ctx, ch, true, "Healthy", ttftMs, nil)
@@ -174,9 +180,13 @@ func Forward(
 
 		var outBytes []byte
 		if ch.Protocol == req.InboundProtocol {
-			outBytes = rawResp
+			if ch.Protocol == domain.ProtocolOpenAIChat && req.Pipeline.StripReasoningLegacy {
+				outBytes = StripReasoningFromOpenAIChatJSON(rawResp)
+			} else {
+				outBytes = rawResp
+			}
 		} else {
-			outBytes, _ = EncodeClientResponse(req.InboundProtocol, canonical)
+			outBytes, _ = EncodeClientResponse(req.InboundProtocol, canonical, req.Pipeline)
 		}
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -207,7 +217,7 @@ func Forward(
 	}
 }
 
-func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Response, ch domain.Channel, ttftMs int, start time.Time, retried bool) ForwardResult {
+func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Response, ch domain.Channel, ttftMs int, start time.Time, retried bool, stripReasoning bool) ForwardResult {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -223,7 +233,11 @@ func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Re
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			if _, wErr := w.Write(line); wErr != nil {
+			outLine := line
+			if stripReasoning {
+				outLine = sanitizeSameProtoSSELine(line)
+			}
+			if _, wErr := w.Write(outLine); wErr != nil {
 				return ForwardResult{
 					Channel: ch, StatusCode: 499, Retried: retried, TTFTMs: ttftMs,
 					DurationMs: int(time.Since(start).Milliseconds()), Usage: usage,

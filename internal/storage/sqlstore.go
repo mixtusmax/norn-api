@@ -296,6 +296,9 @@ func (s *SQLStore) seedDefaultModels(ctx context.Context, now string) error {
 		{ID: "gpt-4.1-mini", Provider: "OpenAI", ContextWindow: "1M", InputPer1MMicros: 400_000, OutputPer1MMicros: 1_600_000, CacheReadPer1MMicros: 100_000, CacheWritePer1MMicros: 400_000, Capabilities: []string{"Vision", "Tools", "Cache"}, Protocols: []string{"OpenAI Chat", "Responses"}},
 		{ID: "gemini-2.5-pro", Provider: "Google", ContextWindow: "1M", InputPer1MMicros: 1_250_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 310_000, CacheWritePer1MMicros: 1_250_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"Gemini Native", "OpenAI Chat"}},
 		{ID: "deepseek-r1", Provider: "DeepSeek", ContextWindow: "128K", InputPer1MMicros: 550_000, OutputPer1MMicros: 2_190_000, CacheReadPer1MMicros: 140_000, CacheWritePer1MMicros: 550_000, Capabilities: []string{"Reasoning", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+		{ID: "text-embedding-3-small", Provider: "OpenAI", ContextWindow: "8K", InputPer1MMicros: 20_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"OpenAI Embeddings"}},
+		{ID: "text-embedding-3-large", Provider: "OpenAI", ContextWindow: "8K", InputPer1MMicros: 130_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"OpenAI Embeddings"}},
+		{ID: "gemini-embedding-001", Provider: "Google", ContextWindow: "2K", InputPer1MMicros: 150_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"Gemini Native", "OpenAI Embeddings"}},
 	}
 	for _, m := range defaults {
 		capsJSON, _ := json.Marshal(m.Capabilities)
