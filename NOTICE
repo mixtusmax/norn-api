@@ -1,0 +1,27 @@
+Norn API Notices
+
+Norn API
+Copyright (c) Norn API contributors (https://github.com/mixtusmax/norn-api).
+
+This project is licensed under the GNU Affero General Public License v3.0 (AGPLv3).
+See LICENSE for the full project license terms.
+
+==== Additional Terms under AGPLv3 Section 7 ====
+
+Pursuant to Section 7(b) of the GNU Affero General Public License version 3,
+the following reasonable legal notice and author attribution must be preserved
+by modified versions in the Appropriate Legal Notices and in any prominent
+about, legal, footer, or attribution location presented by the user interface:
+
+"Powered by Norn API — built by Norn API contributors."
+
+Modified versions that present a user interface must also preserve a visible
+link to the original project in a prominent about, legal, footer, or
+attribution location:
+
+https://github.com/mixtusmax/norn-api
+
+Modified versions must not misrepresent the origin of the software and must
+clearly mark their modifications in accordance with AGPLv3 Section 7(c).
+
+==== End of Notices ====
