@@ -9,10 +9,12 @@ import (
 )
 
 var (
-	ErrNotFound         = errors.New("record not found")
-	ErrAlreadyExists    = errors.New("record already exists")
-	ErrSetupCompleted   = errors.New("initial setup already completed")
-	ErrSpendCapExceeded = errors.New("api key spend cap exceeded")
+	ErrNotFound          = errors.New("record not found")
+	ErrAlreadyExists     = errors.New("record already exists")
+	ErrSetupCompleted    = errors.New("initial setup already completed")
+	ErrSpendCapExceeded  = errors.New("api key spend cap exceeded")
+	ErrLastRootProtected = errors.New("cannot suspend or demote the sole active root administrator")
+	ErrVoucherUsed       = errors.New("voucher already redeemed or voided")
 )
 
 // Store defines the persistence boundary implemented by the dual SQLite/PostgreSQL SQLStore.
@@ -21,16 +23,36 @@ type Store interface {
 	Ping(ctx context.Context) error
 	Dialect() string
 
-	// Setup & Users (US1)
+	// Setup & Users (US1 + Feature 002 US1)
 	IsInitialized(ctx context.Context) (bool, error)
 	CreateRootAdminOnce(ctx context.Context, u domain.User, siteName, publicOrigin string) (domain.User, error)
 	GetUserByID(ctx context.Context, id string) (domain.User, error)
 	GetUserByLogin(ctx context.Context, login string) (domain.User, error)
+	ListUsers(ctx context.Context) ([]domain.User, error)
+	CreateUser(ctx context.Context, u domain.User) (domain.User, error)
+	UpdateUser(ctx context.Context, id string, role domain.UserRole, group string, quotaMicros int64, active bool) (domain.User, error)
+	TouchUserLastSeen(ctx context.Context, userID string) error
 
-	// Sessions (US1)
+	// Sessions & Security Audit (Feature 002 US4)
 	CreateSession(ctx context.Context, s domain.AuthSession) error
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (domain.AuthSession, error)
 	DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error
+	ListUserSessions(ctx context.Context, userID, currentTokenHash string) ([]domain.AuthSession, error)
+	RevokeUserSession(ctx context.Context, userID, sessionID, currentTokenHash string) error
+	SetUserTOTPPending(ctx context.Context, userID, encryptedSecret string) error
+	ActivateUserTOTP(ctx context.Context, userID string, step int64) error
+	DisableUserTOTP(ctx context.Context, userID string) error
+	RecordTOTPStep(ctx context.Context, userID string, step int64) error
+	AppendAuditLog(ctx context.Context, e domain.SecurityAuditLog) error
+	ListAuditLogs(ctx context.Context, userID string, includeAll bool, limit int) ([]domain.SecurityAuditLog, error)
+
+	// Wallet & Vouchers (Feature 002 US2 & US3)
+	ListWalletTransactions(ctx context.Context, userID string, limit int) ([]domain.WalletTransaction, error)
+	GrantUserCredit(ctx context.Context, userID string, deltaMicros int64, txType, reference string) (domain.User, domain.WalletTransaction, error)
+	ListVouchers(ctx context.Context, statusFilter string) ([]domain.Voucher, error)
+	CreateVouchersBatch(ctx context.Context, items []domain.Voucher) error
+	VoidVoucher(ctx context.Context, code string) error
+	RedeemVoucher(ctx context.Context, userID, username, code string) (domain.User, domain.WalletTransaction, error)
 
 	// Channels (US2)
 	ListChannels(ctx context.Context) ([]domain.Channel, error)
@@ -54,6 +76,7 @@ type Store interface {
 	AppendUsageLog(ctx context.Context, entry domain.UsageLog) error
 	ListUsageLogs(ctx context.Context, userID string, includeAll bool, modelFilter string, limit int) ([]domain.UsageLog, error)
 	GetOverviewStats(ctx context.Context, since time.Time) (OverviewStats, error)
+	GetAnalytics(ctx context.Context, userID string, includeAll bool, window string) (domain.AnalyticsReport, error)
 	GetSettings(ctx context.Context) (domain.WorkspaceSettings, error)
 	UpdateSettings(ctx context.Context, s domain.WorkspaceSettings) (domain.WorkspaceSettings, error)
 }

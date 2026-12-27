@@ -91,6 +91,7 @@ func (s *Server) registerRoutes() {
 
 	// Authenticated Console Management API
 	s.mux.HandleFunc("/api/v1/overview", s.requireAuth(s.handleOverview))
+	s.mux.HandleFunc("/api/v1/analytics", s.requireAuth(s.handleAnalytics))
 	s.mux.HandleFunc("/api/v1/models", s.requireAuth(s.handleModels))
 	s.mux.HandleFunc("/api/v1/channels", s.requireAdmin(s.handleChannels))
 	s.mux.HandleFunc("/api/v1/channels/", s.requireAdmin(s.handleChannelByID))
@@ -99,6 +100,20 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/logs", s.requireAuth(s.handleLogs))
 	s.mux.HandleFunc("/api/v1/playground/invoke", s.requireAuth(s.handlePlaygroundInvoke))
 	s.mux.HandleFunc("/api/v1/settings", s.requireAdmin(s.handleSettings))
+
+	// Feature 002: Users, Wallet, Vouchers, Security/TOTP & System Telemetry
+	s.mux.HandleFunc("/api/v1/users", s.requireAdmin(s.handleUsers))
+	s.mux.HandleFunc("/api/v1/users/", s.requireAdmin(s.handleUserByID))
+	s.mux.HandleFunc("/api/v1/wallet", s.requireAuth(s.handleWallet))
+	s.mux.HandleFunc("/api/v1/wallet/redeem", s.requireAuth(s.handleWalletRedeem))
+	s.mux.HandleFunc("/api/v1/vouchers", s.requireAdmin(s.handleVouchers))
+	s.mux.HandleFunc("/api/v1/vouchers/", s.requireAdmin(s.handleVoucherByCode))
+	s.mux.HandleFunc("/api/v1/security", s.requireAuth(s.handleSecurityOverview))
+	s.mux.HandleFunc("/api/v1/security/totp/enroll", s.requireAuth(s.handleTOTPEnroll))
+	s.mux.HandleFunc("/api/v1/security/totp/verify", s.requireAuth(s.handleTOTPVerify))
+	s.mux.HandleFunc("/api/v1/security/totp/disable", s.requireAuth(s.handleTOTPDisable))
+	s.mux.HandleFunc("/api/v1/security/sessions/", s.requireAuth(s.handleSecuritySessionByID))
+	s.mux.HandleFunc("/api/v1/system", s.requireAdmin(s.handleSystem))
 
 	// SPA Static Frontend
 	s.mux.HandleFunc("/", s.handleSPA)

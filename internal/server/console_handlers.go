@@ -373,6 +373,9 @@ func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to store api key")
 			return
 		}
+		s.recordAudit(r.Context(), u, "keys", "key_created",
+			fmt.Sprintf("Created API key %s (%s, group=%s)", created.Name, created.Prefix, created.TenantGroup),
+			clientIP(r))
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"key":        created,
 			"raw_secret": raw,
@@ -399,6 +402,7 @@ func (s *Server) handleAPIKeyByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to revoke key")
 			return
 		}
+		s.recordAudit(r.Context(), u, "keys", "key_revoked", fmt.Sprintf("Revoked API key %s", id), clientIP(r))
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": id})
 		return
 	}
@@ -458,6 +462,7 @@ func (s *Server) handlePlaygroundInvoke(w http.ResponseWriter, r *http.Request) 
 
 	channels, _ := s.store.ListChannels(r.Context())
 	ws, _ := s.store.GetSettings(r.Context())
+	req.Model = resolveModelAlias(req.Model, ws)
 	retryBudget := ws.RetryBudget
 	if !ws.EnableFailover {
 		retryBudget = 0
@@ -479,6 +484,10 @@ func (s *Server) handlePlaygroundInvoke(w http.ResponseWriter, r *http.Request) 
 	pricing, _ := s.store.GetModel(r.Context(), req.Model)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, u.TenantGroup)
 	_ = s.store.SettleKeyQuota(context.Background(), "playground", u.ID, 0, costMicros)
+	errSummary := res.ErrorSummary
+	if ws.ZeroLogPIIRedaction && errSummary != "" {
+		errSummary = security.RedactPII(errSummary)
+	}
 	_ = s.store.AppendUsageLog(context.Background(), domain.UsageLog{
 		ID:               reqID,
 		CreatedAt:        time.Now().UTC(),
@@ -499,11 +508,12 @@ func (s *Server) handlePlaygroundInvoke(w http.ResponseWriter, r *http.Request) 
 		CacheWriteTokens: res.Usage.CacheWriteTokens,
 		OutputTokens:     res.Usage.OutputTokens,
 		CostMicros:       costMicros,
-		ErrorSummary:     res.ErrorSummary,
+		ErrorSummary:     errSummary,
 	})
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFromContext(r.Context())
 	switch r.Method {
 	case http.MethodGet:
 		ws, err := s.store.GetSettings(r.Context())
@@ -523,6 +533,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to save settings")
 			return
 		}
+		s.recordAudit(r.Context(), actor, "system", "settings_updated",
+			fmt.Sprintf("Updated workspace/pipeline settings (alias_rewrite=%t, pii_redaction=%t)", updated.ModelAliasRewrite, updated.ZeroLogPIIRedaction),
+			clientIP(r))
 		writeJSON(w, http.StatusOK, updated)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

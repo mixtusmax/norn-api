@@ -112,7 +112,11 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	if !security.MatchPattern(keyRec.AllowedModels, req.Model) {
+	ws, _ := s.store.GetSettings(r.Context())
+	requestedModel := req.Model
+	req.Model = resolveModelAlias(req.Model, ws)
+
+	if !security.MatchPattern(keyRec.AllowedModels, req.Model) && !security.MatchPattern(keyRec.AllowedModels, requestedModel) {
 		writeError(w, http.StatusForbidden, "model not permitted for this API key")
 		return
 	}
@@ -137,7 +141,6 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	ws, _ := s.store.GetSettings(r.Context())
 	retryBudget := ws.RetryBudget
 	if !ws.EnableFailover {
 		retryBudget = 0
@@ -163,6 +166,10 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 
 	// Settle using detached background context so abrupt client disconnect still releases quota reservation & logs usage
 	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	errSummary := res.ErrorSummary
+	if ws.ZeroLogPIIRedaction && errSummary != "" {
+		errSummary = security.RedactPII(errSummary)
+	}
 	_ = s.store.AppendUsageLog(context.Background(), domain.UsageLog{
 		ID:               reqID,
 		CreatedAt:        time.Now().UTC(),
@@ -183,7 +190,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		CacheWriteTokens: res.Usage.CacheWriteTokens,
 		OutputTokens:     res.Usage.OutputTokens,
 		CostMicros:       costMicros,
-		ErrorSummary:     res.ErrorSummary,
+		ErrorSummary:     errSummary,
 	})
 }
 

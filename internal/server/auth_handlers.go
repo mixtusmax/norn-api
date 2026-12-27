@@ -46,12 +46,20 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
-func (s *Server) authenticateSession(r *http.Request) (domain.User, bool) {
+func currentSessionTokenHash(r *http.Request) string {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return ""
+	}
+	return security.SHA256Hex(c.Value)
+}
+
+func (s *Server) authenticateSession(r *http.Request) (domain.User, bool) {
+	tokHash := currentSessionTokenHash(r)
+	if tokHash == "" {
 		return domain.User{}, false
 	}
-	ses, err := s.store.GetSessionByTokenHash(r.Context(), security.SHA256Hex(c.Value))
+	ses, err := s.store.GetSessionByTokenHash(r.Context(), tokHash)
 	if err != nil || time.Now().UTC().After(ses.ExpiresAt) {
 		return domain.User{}, false
 	}
@@ -128,6 +136,8 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
+	_ = s.store.TouchUserLastSeen(r.Context(), user.ID)
+	s.recordAudit(r.Context(), user, "auth", "root_initialized", "Root administrator account initialized", clientIP(r))
 	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
 }
 
@@ -139,6 +149,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Login    string `json:"login"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid login payload")
@@ -163,10 +174,45 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.TOTPEnabled {
+		if strings.TrimSpace(body.TOTPCode) == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": map[string]any{
+					"code":          http.StatusUnauthorized,
+					"message":       "TOTP code required",
+					"totp_required": true,
+				},
+			})
+			return
+		}
+		if ok, _ := s.limiter.Allow("totp:"+user.ID, 5, 5, now); !ok {
+			writeError(w, http.StatusTooManyRequests, "too many TOTP attempts; please wait")
+			return
+		}
+		secret, err := s.box.Decrypt(user.TOTPSecretEnc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to verify TOTP state")
+			return
+		}
+		ok, step := security.VerifyTOTP(secret, body.TOTPCode, now, user.TOTPLastStep)
+		if !ok {
+			s.recordAudit(r.Context(), user, "auth", "totp_login_failed", "Rejected invalid or replayed TOTP code during login", ip)
+			writeError(w, http.StatusUnauthorized, "invalid or replayed TOTP code")
+			return
+		}
+		_ = s.store.RecordTOTPStep(r.Context(), user.ID, step)
+	}
+
 	if err := s.issueSessionCookie(w, r, user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
+	_ = s.store.TouchUserLastSeen(r.Context(), user.ID)
+	detail := "Console session created"
+	if user.TOTPEnabled {
+		detail = "Console session created (TOTP verified)"
+	}
+	s.recordAudit(r.Context(), user, "auth", "login_success", detail, ip)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 

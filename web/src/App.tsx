@@ -5,22 +5,34 @@ import { ScreenId, Shell } from './components/Shell';
 import { LandingPage } from './pages/LandingPage';
 import { AuthSetupPage } from './pages/AuthSetupPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ChannelsPage } from './pages/ChannelsPage';
 import { KeysPage } from './pages/KeysPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { LogsPage } from './pages/LogsPage';
 import { PlaygroundPage } from './pages/PlaygroundPage';
+import { WalletPage } from './pages/WalletPage';
+import { RedemptionPage } from './pages/RedemptionPage';
+import { UsersPage } from './pages/UsersPage';
+import { SecurityPage } from './pages/SecurityPage';
+import { SystemPage } from './pages/SystemPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 const TITLES: Record<ScreenId, string> = {
   landing: 'Norn API',
   auth: 'Authentication',
   overview: 'Overview',
-  channels: 'Channels & Routing',
-  keys: 'API Keys',
-  models: 'Models & Pricing',
+  analytics: 'Usage Analytics',
   logs: 'Usage Logs',
   playground: 'Playground',
+  models: 'Models & Pricing',
+  keys: 'API Keys',
+  wallet: 'Wallet & Billing',
+  redemption: 'Redemption Codes',
+  channels: 'Channels & Routing',
+  users: 'Users & Groups',
+  security: 'Account Security',
+  system: 'System & Protocols',
   settings: 'System Settings',
 };
 
@@ -62,6 +74,8 @@ export function App() {
 
   const renderPage = () => {
     switch (screen) {
+      case 'analytics':
+        return <AnalyticsPage />;
       case 'channels':
         return <ChannelsPage />;
       case 'keys':
@@ -72,6 +86,16 @@ export function App() {
         return <LogsPage />;
       case 'playground':
         return <PlaygroundPage initialModel={pgModel} />;
+      case 'wallet':
+        return <WalletPage />;
+      case 'redemption':
+        return <RedemptionPage />;
+      case 'users':
+        return <UsersPage />;
+      case 'security':
+        return <SecurityPage />;
+      case 'system':
+        return <SystemPage />;
       case 'settings':
         return <SettingsPage />;
       default:

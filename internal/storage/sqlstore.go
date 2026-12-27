@@ -213,13 +213,65 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 			sticky_window_sec INTEGER NOT NULL DEFAULT 900,
 			enable_failover INTEGER NOT NULL DEFAULT 1,
 			preserve_cache_breakpoints INTEGER NOT NULL DEFAULT 1,
+			model_alias_rewrite INTEGER NOT NULL DEFAULT 1,
+			strict_tool_schema INTEGER NOT NULL DEFAULT 1,
+			strip_reasoning_legacy INTEGER NOT NULL DEFAULT 0,
+			zero_log_pii_redaction INTEGER NOT NULL DEFAULT 1,
+			model_aliases_json TEXT NOT NULL DEFAULT '{"claude-3-5-sonnet":"claude-sonnet-4-6","gpt-4o":"gpt-5.2-codex"}',
 			updated_at TEXT NOT NULL
 		)`,
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS wallet_transactions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			tx_type TEXT NOT NULL,
+			reference TEXT NOT NULL,
+			delta_micros %s NOT NULL,
+			balance_micros %s NOT NULL
+		)`, int64Type, int64Type),
+		`CREATE INDEX IF NOT EXISTS idx_wallet_tx_user_created ON wallet_transactions (user_id, created_at DESC)`,
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vouchers (
+			code TEXT PRIMARY KEY,
+			value_micros %s NOT NULL CHECK (value_micros > 0),
+			status TEXT NOT NULL DEFAULT 'unused',
+			created_by TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			redeemed_by TEXT NOT NULL DEFAULT '',
+			redeemed_at TEXT
+		)`, int64Type),
+		`CREATE TABLE IF NOT EXISTS security_audit_logs (
+			id TEXT PRIMARY KEY,
+			created_at TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			actor_name TEXT NOT NULL,
+			category TEXT NOT NULL,
+			action TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			ip_addr TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON security_audit_logs (created_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migration failed: %w", err)
 		}
+	}
+
+	// Backward-compatible idempotent column additions for existing Feature 001 databases
+	alterCols := []string{
+		fmt.Sprintf(`ALTER TABLE users ADD COLUMN quota_micros %s NOT NULL DEFAULT 0`, int64Type),
+		`ALTER TABLE users ADD COLUMN totp_secret_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
+		fmt.Sprintf(`ALTER TABLE users ADD COLUMN totp_last_step %s NOT NULL DEFAULT 0`, int64Type),
+		`ALTER TABLE users ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workspace_settings ADD COLUMN model_alias_rewrite INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE workspace_settings ADD COLUMN strict_tool_schema INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE workspace_settings ADD COLUMN strip_reasoning_legacy INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN zero_log_pii_redaction INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE workspace_settings ADD COLUMN model_aliases_json TEXT NOT NULL DEFAULT '{"claude-3-5-sonnet":"claude-sonnet-4-6","gpt-4o":"gpt-5.2-codex"}'`,
+	}
+	for _, stmt := range alterCols {
+		_, _ = s.db.ExecContext(ctx, stmt) // ignore duplicate-column errors on already-migrated DBs
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -323,25 +375,31 @@ func (s *SQLStore) CreateRootAdminOnce(ctx context.Context, u domain.User, siteN
 
 func (s *SQLStore) GetUserByID(ctx context.Context, id string) (domain.User, error) {
 	return s.scanUser(s.db.QueryRowContext(ctx, s.q(`
-		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, active, created_at, updated_at
+		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, quota_micros,
+		       active, totp_enabled, totp_secret_enc, totp_last_step, last_seen_at, created_at, updated_at
 		FROM users WHERE id = ?`), id))
 }
 
 func (s *SQLStore) GetUserByLogin(ctx context.Context, login string) (domain.User, error) {
 	norm := strings.ToLower(strings.TrimSpace(login))
 	return s.scanUser(s.db.QueryRowContext(ctx, s.q(`
-		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, active, created_at, updated_at
+		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, quota_micros,
+		       active, totp_enabled, totp_secret_enc, totp_last_step, last_seen_at, created_at, updated_at
 		FROM users WHERE username = ? OR email = ?`), norm, norm))
 }
 
-func (s *SQLStore) scanUser(row *sql.Row) (domain.User, error) {
+func (s *SQLStore) scanUser(sc rowScanner) (domain.User, error) {
 	var (
-		u         domain.User
-		roleStr   string
-		activeInt int
-		cAt, uAt  string
+		u                    domain.User
+		roleStr              string
+		activeInt, totpInt   int
+		cAt, uAt             string
 	)
-	if err := row.Scan(&u.ID, &u.Username, &u.Email, &roleStr, &u.TenantGroup, &u.PasswordHash, &u.BalanceMicros, &u.SpentMicros, &activeInt, &cAt, &uAt); err != nil {
+	if err := sc.Scan(
+		&u.ID, &u.Username, &u.Email, &roleStr, &u.TenantGroup, &u.PasswordHash,
+		&u.BalanceMicros, &u.SpentMicros, &u.QuotaMicros,
+		&activeInt, &totpInt, &u.TOTPSecretEnc, &u.TOTPLastStep, &u.LastSeenAt, &cAt, &uAt,
+	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.User{}, ErrNotFound
 		}
@@ -349,8 +407,10 @@ func (s *SQLStore) scanUser(row *sql.Row) (domain.User, error) {
 	}
 	u.Role = domain.UserRole(roleStr)
 	u.Active = activeInt != 0
+	u.TOTPEnabled = totpInt != 0
 	u.BalanceUSD = domain.MicrosToUSD(u.BalanceMicros)
 	u.SpentUSD = domain.MicrosToUSD(u.SpentMicros)
+	u.QuotaUSD = domain.MicrosToUSD(u.QuotaMicros)
 	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, cAt)
 	u.UpdatedAt, _ = time.Parse(time.RFC3339Nano, uAt)
 	return u, nil
@@ -584,10 +644,13 @@ func (s *SQLStore) ListAPIKeys(ctx context.Context, userID string, includeAll bo
 }
 
 func (s *SQLStore) LookupActiveAPIKeyByHash(ctx context.Context, keyHash string) (domain.APIKey, error) {
+	// Join users to guarantee suspended user accounts lose gateway access immediately with zero grace window (SC-002).
 	row := s.db.QueryRowContext(ctx, s.q(`
-		SELECT id, user_id, name, prefix, key_hash, tenant_group, allowed_models_json,
-		       spent_micros, reserved_micros, cap_micros, rpm_limit, active, last_used_at, created_at
-		FROM api_keys WHERE key_hash = ? AND active = 1`), keyHash)
+		SELECT k.id, k.user_id, k.name, k.prefix, k.key_hash, k.tenant_group, k.allowed_models_json,
+		       k.spent_micros, k.reserved_micros, k.cap_micros, k.rpm_limit, k.active, k.last_used_at, k.created_at
+		FROM api_keys k
+		INNER JOIN users u ON u.id = k.user_id
+		WHERE k.key_hash = ? AND k.active = 1 AND u.active = 1`), keyHash)
 	k, err := scanAPIKey(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.APIKey{}, ErrNotFound
@@ -884,19 +947,27 @@ func (s *SQLStore) GetOverviewStats(ctx context.Context, since time.Time) (Overv
 
 func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, error) {
 	var (
-		ws               domain.WorkspaceSettings
-		failInt, cachInt int
-		uAt              string
+		ws                                                      domain.WorkspaceSettings
+		failInt, cachInt, aliasInt, strictInt, stripInt, piiInt int
+		aliasesJSON, uAt                                        string
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT site_name, public_origin, retry_budget, sticky_window_sec, enable_failover, preserve_cache_breakpoints, updated_at
+		SELECT site_name, public_origin, retry_budget, sticky_window_sec, enable_failover, preserve_cache_breakpoints,
+		       model_alias_rewrite, strict_tool_schema, strip_reasoning_legacy, zero_log_pii_redaction, model_aliases_json, updated_at
 		FROM workspace_settings WHERE id = 1`).
-		Scan(&ws.SiteName, &ws.PublicOrigin, &ws.RetryBudget, &ws.StickyWindowSec, &failInt, &cachInt, &uAt)
+		Scan(&ws.SiteName, &ws.PublicOrigin, &ws.RetryBudget, &ws.StickyWindowSec, &failInt, &cachInt,
+			&aliasInt, &strictInt, &stripInt, &piiInt, &aliasesJSON, &uAt)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err
 	}
 	ws.EnableFailover = failInt != 0
 	ws.PreserveCacheBreakpoints = cachInt != 0
+	ws.ModelAliasRewrite = aliasInt != 0
+	ws.StrictToolSchema = strictInt != 0
+	ws.StripReasoningLegacy = stripInt != 0
+	ws.ZeroLogPIIRedaction = piiInt != 0
+	ws.ModelAliases = make(map[string]string)
+	_ = json.Unmarshal([]byte(aliasesJSON), &ws.ModelAliases)
 	ws.UpdatedAt, _ = time.Parse(time.RFC3339Nano, uAt)
 	return ws, nil
 }
@@ -911,21 +982,29 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 	if ws.StickyWindowSec < 0 {
 		ws.StickyWindowSec = 0
 	}
-	failInt, cachInt := 0, 0
-	if ws.EnableFailover {
-		failInt = 1
+	if ws.ModelAliases == nil {
+		ws.ModelAliases = map[string]string{}
 	}
-	if ws.PreserveCacheBreakpoints {
-		cachInt = 1
+	aliasesJSON, _ := json.Marshal(ws.ModelAliases)
+	b2i := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
 	}
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, s.q(`
 		UPDATE workspace_settings
 		SET site_name = ?, public_origin = ?, retry_budget = ?, sticky_window_sec = ?,
-		    enable_failover = ?, preserve_cache_breakpoints = ?, updated_at = ?
+		    enable_failover = ?, preserve_cache_breakpoints = ?,
+		    model_alias_rewrite = ?, strict_tool_schema = ?, strip_reasoning_legacy = ?, zero_log_pii_redaction = ?,
+		    model_aliases_json = ?, updated_at = ?
 		WHERE id = 1`),
 		strings.TrimSpace(ws.SiteName), strings.TrimRight(strings.TrimSpace(ws.PublicOrigin), "/"),
-		ws.RetryBudget, ws.StickyWindowSec, failInt, cachInt, now.Format(time.RFC3339Nano),
+		ws.RetryBudget, ws.StickyWindowSec,
+		b2i(ws.EnableFailover), b2i(ws.PreserveCacheBreakpoints),
+		b2i(ws.ModelAliasRewrite), b2i(ws.StrictToolSchema), b2i(ws.StripReasoningLegacy), b2i(ws.ZeroLogPIIRedaction),
+		string(aliasesJSON), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err

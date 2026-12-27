@@ -56,9 +56,15 @@ type User struct {
 	PasswordHash  string    `json:"-"`
 	BalanceMicros int64     `json:"balance_micros"`
 	SpentMicros   int64     `json:"spent_micros"`
+	QuotaMicros   int64     `json:"quota_micros"`
 	BalanceUSD    float64   `json:"balance_usd"`
 	SpentUSD      float64   `json:"spent_usd"`
+	QuotaUSD      float64   `json:"quota_usd"`
 	Active        bool      `json:"active"`
+	TOTPEnabled   bool      `json:"totp_enabled"`
+	TOTPSecretEnc string    `json:"-"`
+	TOTPLastStep  int64     `json:"-"`
+	LastSeenAt    string    `json:"last_seen_at,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -69,6 +75,7 @@ type AuthSession struct {
 	TokenHash string    `json:"-"`
 	UserAgent string    `json:"user_agent"`
 	IPAddr    string    `json:"ip_addr"`
+	Current   bool      `json:"current"`
 	ExpiresAt time.Time `json:"expires_at"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -155,11 +162,81 @@ type UsageLog struct {
 }
 
 type WorkspaceSettings struct {
-	SiteName                 string    `json:"site_name"`
-	PublicOrigin             string    `json:"public_origin"`
-	RetryBudget              int       `json:"retry_budget"`
-	StickyWindowSec          int       `json:"sticky_window_sec"`
-	EnableFailover           bool      `json:"enable_failover"`
-	PreserveCacheBreakpoints bool      `json:"preserve_cache_breakpoints"`
-	UpdatedAt                time.Time `json:"updated_at"`
+	SiteName                 string            `json:"site_name"`
+	PublicOrigin             string            `json:"public_origin"`
+	RetryBudget              int               `json:"retry_budget"`
+	StickyWindowSec          int               `json:"sticky_window_sec"`
+	EnableFailover           bool              `json:"enable_failover"`
+	PreserveCacheBreakpoints bool              `json:"preserve_cache_breakpoints"`
+	ModelAliasRewrite        bool              `json:"model_alias_rewrite"`
+	StrictToolSchema         bool              `json:"strict_tool_schema"`
+	StripReasoningLegacy     bool              `json:"strip_reasoning_legacy"`
+	ZeroLogPIIRedaction      bool              `json:"zero_log_pii_redaction"`
+	ModelAliases             map[string]string `json:"model_aliases"`
+	UpdatedAt                time.Time         `json:"updated_at"`
+}
+
+type WalletTransaction struct {
+	ID            string    `json:"id"`
+	UserID        string    `json:"user_id"`
+	CreatedAt     time.Time `json:"created_at"`
+	TxType        string    `json:"tx_type"`
+	Reference     string    `json:"reference"`
+	DeltaMicros   int64     `json:"delta_micros"`
+	BalanceMicros int64     `json:"balance_micros"`
+	DeltaUSD      float64   `json:"delta_usd"`
+	BalanceUSD    float64   `json:"balance_usd"`
+}
+
+type Voucher struct {
+	Code        string     `json:"code"`
+	ValueMicros int64      `json:"value_micros"`
+	ValueUSD    float64    `json:"value_usd"`
+	Status      string     `json:"status"` // "unused" | "redeemed" | "voided"
+	CreatedBy   string     `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
+	RedeemedBy  string     `json:"redeemed_by,omitempty"`
+	RedeemedAt  *time.Time `json:"redeemed_at,omitempty"`
+}
+
+type SecurityAuditLog struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UserID    string    `json:"user_id"`
+	ActorName string    `json:"actor_name"`
+	Category  string    `json:"category"`
+	Action    string    `json:"action"`
+	Detail    string    `json:"detail"`
+	IPAddr    string    `json:"ip_addr"`
+}
+
+type DailySpendPoint struct {
+	Day      string  `json:"day"`
+	Claude   float64 `json:"claude"`
+	GPT      float64 `json:"gpt"`
+	Gemini   float64 `json:"gemini"`
+	DeepSeek float64 `json:"deepseek"`
+	Other    float64 `json:"other"`
+	TotalUSD float64 `json:"total_usd"`
+}
+
+type ModelAttribution struct {
+	Model           string  `json:"model"`
+	Requests        int     `json:"requests"`
+	InputTokens     int64   `json:"input_tokens"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	CostUSD         float64 `json:"cost_usd"`
+}
+
+type AnalyticsReport struct {
+	Range          string             `json:"range"`
+	TotalRequests  int                `json:"total_requests"`
+	TotalTokens    int64              `json:"total_tokens"`
+	CacheHitRatio  float64            `json:"cache_hit_ratio"`
+	TotalSpendUSD  float64            `json:"total_spend_usd"`
+	PeakRPM        int                `json:"peak_rpm"`
+	ErrorRatePct   float64            `json:"error_rate_pct"`
+	DailySeries    []DailySpendPoint  `json:"daily_series"`
+	ModelBreakdown []ModelAttribution `json:"model_breakdown"`
 }

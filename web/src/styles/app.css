@@ -147,6 +147,12 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: 13px; font-weight: 500; }
 .err-banner { padding: 10px 14px; border-radius: 12px; background: var(--n-red-bg); color: var(--n-red); font-size: 13px; font-weight: 500; }
+.ok-banner { padding: 10px 14px; border-radius: 12px; background: var(--n-green-bg); color: var(--n-green); font-size: 13px; font-weight: 500; }
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.group-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.otp-box { padding: 14px 16px; border-radius: 14px; background: var(--n-surface-2); border: 0.5px solid var(--n-sep); display: flex; flex-direction: column; gap: 8px; }
+.chart-legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--n-label-2); }
+.legend-dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; margin-right: 5px; }
 
 /* Landing */
 .pub-wrap { max-width: 1320px; margin: 0 auto; padding: 22px 32px 48px; display: flex; flex-direction: column; gap: 38px; }
@@ -190,6 +196,6 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .ios-tabbar { display: flex; }
   .cmd-pill { min-width: auto; padding: 0 10px; }
   .cmd-pill span:first-child { display: none; }
-  .pub-hero, .logs-split, .pg-split, .form-grid { grid-template-columns: 1fr; }
-  .kpi-grid, .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pub-hero, .logs-split, .pg-split, .form-grid, .two-col { grid-template-columns: 1fr; }
+  .kpi-grid, .cap-grid, .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

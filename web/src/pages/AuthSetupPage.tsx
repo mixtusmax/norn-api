@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { api, UserProfile } from '../api/client';
+import { api, ApiError, UserProfile } from '../api/client';
 import { NornMark } from '../components/Atmosphere';
 
 export function AuthSetupPage({
@@ -15,6 +15,8 @@ export function AuthSetupPage({
   const [username, setUsername] = useState('admin');
   const [email, setEmail] = useState('admin@norn.dev');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [siteName, setSiteName] = useState('Norn API');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -34,11 +36,16 @@ export function AuthSetupPage({
         });
         onAuthenticated(res.user);
       } else {
-        const res = await api.login(login, password);
+        const res = await api.login(login, password, totpRequired ? totpCode.trim() : undefined);
         onAuthenticated(res.user);
       }
     } catch (ex) {
-      setErr((ex as Error).message);
+      if (ex instanceof ApiError && ex.totpRequired) {
+        setTotpRequired(true);
+        setErr('Enter the 6-digit code from your authenticator app to complete sign-in.');
+      } else {
+        setErr((ex as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -54,11 +61,13 @@ export function AuthSetupPage({
         <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
           <NornMark />
           <h1 style={{ fontSize: 22, fontWeight: 700 }}>
-            {initialized ? 'Sign in to Norn API' : 'Initialize Norn API'}
+            {initialized ? (totpRequired ? 'Two-Factor Verification' : 'Sign in to Norn API') : 'Initialize Norn API'}
           </h1>
           <p style={{ fontSize: 13, color: 'var(--n-label-2)' }}>
             {initialized
-              ? 'Authenticate with your administrator or developer account.'
+              ? totpRequired
+                ? 'This account is protected by RFC 6238 TOTP.'
+                : 'Authenticate with your administrator or developer account.'
               : 'Create the one-time root administrator account. This setup locks permanently once completed.'}
           </p>
         </div>
@@ -94,15 +103,29 @@ export function AuthSetupPage({
               <label className="field-label">Password</label>
               <input className="input" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
+            {totpRequired && (
+              <div className="field">
+                <label className="field-label">6-Digit Authenticator Code</label>
+                <input
+                  className="input mono"
+                  required
+                  autoFocus
+                  maxLength={6}
+                  placeholder="123456"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                />
+              </div>
+            )}
           </>
         )}
 
         <button className="btn btn-primary" type="submit" disabled={busy} style={{ width: '100%', height: 38 }}>
-          {busy ? 'Authenticating...' : initialized ? 'Continue to Console' : 'Create Root Account'}
+          {busy ? 'Authenticating...' : initialized ? (totpRequired ? 'Verify Code' : 'Continue to Console') : 'Create Root Account'}
         </button>
 
         <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--n-label-3)' }}>
-          Argon2id · HttpOnly Session ·{' '}
+          Argon2id · RFC 6238 TOTP · HttpOnly Session ·{' '}
           <button type="button" onClick={onBackLanding} style={{ border: 'none', background: 'none', color: 'var(--n-label)', fontWeight: 600, cursor: 'pointer' }}>
             Public Portal
           </button>

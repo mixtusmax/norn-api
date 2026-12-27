@@ -6,28 +6,59 @@ export type ScreenId =
   | 'landing'
   | 'auth'
   | 'overview'
-  | 'channels'
-  | 'keys'
-  | 'models'
+  | 'analytics'
   | 'logs'
   | 'playground'
+  | 'models'
+  | 'keys'
+  | 'wallet'
+  | 'redemption'
+  | 'channels'
+  | 'users'
+  | 'security'
+  | 'system'
   | 'settings';
 
-const NAV_GROUPS: Array<{ label: string; items: Array<[ScreenId, string]> }> = [
-  { label: 'Monitor', items: [['overview', 'Overview'], ['logs', 'Usage Logs']] },
-  { label: 'Build', items: [['playground', 'Playground'], ['models', 'Models & Pricing'], ['keys', 'API Keys']] },
-  { label: 'Infrastructure', items: [['channels', 'Channels & Routing'], ['settings', 'System Settings']] },
-];
+interface NavEntry {
+  id: ScreenId;
+  label: string;
+  adminOnly?: boolean;
+}
 
-const ALL_JUMP: Array<[ScreenId, string]> = [
-  ['landing', 'Public Portal'],
-  ['overview', 'Overview'],
-  ['channels', 'Channels & Routing'],
-  ['keys', 'API Keys'],
-  ['models', 'Models & Pricing'],
-  ['logs', 'Usage Logs'],
-  ['playground', 'Playground'],
-  ['settings', 'System Settings'],
+const NAV_GROUPS: Array<{ label: string; items: NavEntry[] }> = [
+  {
+    label: 'Monitor',
+    items: [
+      { id: 'overview', label: 'Overview' },
+      { id: 'analytics', label: 'Usage Analytics' },
+      { id: 'logs', label: 'Usage Logs' },
+    ],
+  },
+  {
+    label: 'Build',
+    items: [
+      { id: 'playground', label: 'Playground' },
+      { id: 'models', label: 'Models & Pricing' },
+      { id: 'keys', label: 'API Keys' },
+    ],
+  },
+  {
+    label: 'Billing',
+    items: [
+      { id: 'wallet', label: 'Wallet & Billing' },
+      { id: 'redemption', label: 'Redemption Codes', adminOnly: true },
+    ],
+  },
+  {
+    label: 'Infrastructure',
+    items: [
+      { id: 'channels', label: 'Channels & Routing', adminOnly: true },
+      { id: 'users', label: 'Users & Groups', adminOnly: true },
+      { id: 'security', label: 'Account Security' },
+      { id: 'system', label: 'System & Protocols', adminOnly: true },
+      { id: 'settings', label: 'System Settings', adminOnly: true },
+    ],
+  },
 ];
 
 interface ShellProps {
@@ -44,6 +75,17 @@ interface ShellProps {
 export function Shell({ title, screen, mode, user, onNav, onToggleMode, onLogout, children }: ShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const isAdmin = user.role === 'root_admin' || user.role === 'admin';
+
+  const visibleGroups = NAV_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter((i) => !i.adminOnly || isAdmin),
+  })).filter((g) => g.items.length > 0);
+
+  const jumpItems: Array<[ScreenId, string]> = [
+    ['landing', 'Public Portal'],
+    ...visibleGroups.flatMap((g) => g.items.map((i) => [i.id, i.label] as [ScreenId, string])),
+  ];
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -69,13 +111,13 @@ export function Shell({ title, screen, mode, user, onNav, onToggleMode, onLogout
           <span className="pill-badge b-neutral mono">v1.0</span>
         </div>
 
-        {NAV_GROUPS.map((g) => (
+        {visibleGroups.map((g) => (
           <div key={g.label}>
             <div className="nav-group-label">{g.label}</div>
             <div className="nav-list">
-              {g.items.map(([id, lbl]) => (
-                <button key={id} className={`nav-item ${screen === id ? 'active' : ''}`} onClick={() => onNav(id)}>
-                  <span>{lbl}</span>
+              {g.items.map((item) => (
+                <button key={item.id} className={`nav-item ${screen === item.id ? 'active' : ''}`} onClick={() => onNav(item.id)}>
+                  <span>{item.label}</span>
                 </button>
               ))}
             </div>
@@ -115,11 +157,11 @@ export function Shell({ title, screen, mode, user, onNav, onToggleMode, onLogout
 
         <nav className="ios-tabbar glass" aria-label="Mobile Navigation">
           {([
-            ['overview', 'Overview'],
-            ['channels', 'Channels'],
+            ['overview', 'Home'],
+            ['analytics', 'Stats'],
+            ['wallet', 'Wallet'],
             ['keys', 'Keys'],
-            ['playground', 'Chat'],
-            ['logs', 'Logs'],
+            ['security', 'Security'],
           ] as Array<[ScreenId, string]>).map(([id, lbl]) => (
             <button key={id} className={`ios-tab ${screen === id ? 'active' : ''}`} onClick={() => onNav(id)}>
               {lbl}
@@ -131,9 +173,9 @@ export function Shell({ title, screen, mode, user, onNav, onToggleMode, onLogout
       {cmdOpen && (
         <div className="cmd-overlay" onClick={() => setCmdOpen(false)}>
           <div className="cmd-dialog glass" onClick={(e) => e.stopPropagation()}>
-            <input autoFocus className="cmd-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Jump to screen..." />
-            <div style={{ padding: 8 }}>
-              {ALL_JUMP.filter(([, lbl]) => lbl.toLowerCase().includes(query.toLowerCase())).map(([id, lbl]) => (
+            <input autoFocus className="cmd-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Jump to any of 15 Norn views..." />
+            <div style={{ padding: 8, maxHeight: 360, overflowY: 'auto' }}>
+              {jumpItems.filter(([, lbl]) => lbl.toLowerCase().includes(query.toLowerCase())).map(([id, lbl]) => (
                 <button key={id} className="cmd-item" onClick={() => { onNav(id); setCmdOpen(false); setQuery(''); }}>
                   <span>{lbl}</span>
                   <span className="kbd">{id}</span>

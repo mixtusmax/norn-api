@@ -6,6 +6,10 @@ export interface UserProfile {
   tenant_group: string;
   balance_usd: number;
   spent_usd: number;
+  quota_usd: number;
+  active: boolean;
+  totp_enabled: boolean;
+  last_seen_at?: string;
 }
 
 export interface Channel {
@@ -75,6 +79,120 @@ export interface WorkspaceSettings {
   sticky_window_sec: number;
   enable_failover: boolean;
   preserve_cache_breakpoints: boolean;
+  model_alias_rewrite: boolean;
+  strict_tool_schema: boolean;
+  strip_reasoning_legacy: boolean;
+  zero_log_pii_redaction: boolean;
+  model_aliases: Record<string, string>;
+}
+
+export interface WalletTransaction {
+  id: string;
+  created_at: string;
+  tx_type: string;
+  reference: string;
+  delta_usd: number;
+  balance_usd: number;
+}
+
+export interface WalletOverview {
+  balance_usd: number;
+  spent_usd: number;
+  quota_usd: number;
+  tenant_group: string;
+  transactions: WalletTransaction[];
+}
+
+export interface VoucherItem {
+  code: string;
+  value_usd: number;
+  status: 'unused' | 'redeemed' | 'voided';
+  created_by: string;
+  created_at: string;
+  redeemed_by?: string;
+  redeemed_at?: string;
+}
+
+export interface AuthSessionItem {
+  id: string;
+  user_agent: string;
+  ip_addr: string;
+  current: boolean;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  created_at: string;
+  actor_name: string;
+  category: string;
+  action: string;
+  detail: string;
+  ip_addr: string;
+}
+
+export interface SecurityOverview {
+  totp_enabled: boolean;
+  sessions: AuthSessionItem[];
+  audit_logs: AuditLogItem[];
+}
+
+export interface DailySpendPoint {
+  day: string;
+  claude: number;
+  gpt: number;
+  gemini: number;
+  deepseek: number;
+  other: number;
+  total_usd: number;
+}
+
+export interface ModelAttribution {
+  model: string;
+  requests: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
+export interface AnalyticsReport {
+  range: '24H' | '7D' | '30D';
+  total_requests: number;
+  total_tokens: number;
+  cache_hit_ratio: number;
+  total_spend_usd: number;
+  peak_rpm: number;
+  error_rate_pct: number;
+  daily_series: DailySpendPoint[];
+  model_breakdown: ModelAttribution[];
+}
+
+export interface SystemTelemetry {
+  version: string;
+  go_version: string;
+  goroutines: number;
+  alloc_mb: number;
+  uptime_seconds: number;
+  dialect: string;
+  protocol_matrix: Array<{
+    inbound: string;
+    openai: string;
+    anthropic: string;
+    gemini: string;
+  }>;
+  settings: WorkspaceSettings;
+}
+
+export class ApiError extends Error {
+  status: number;
+  totpRequired: boolean;
+  constructor(message: string, status: number, totpRequired = false) {
+    super(message);
+    this.status = status;
+    this.totpRequired = totpRequired;
+  }
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -85,7 +203,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    throw new ApiError(
+      data?.error?.message || `HTTP ${res.status}`,
+      res.status,
+      Boolean(data?.error?.totp_required),
+    );
   }
   return data as T;
 }
@@ -94,8 +216,11 @@ export const api = {
   setupStatus: () => req<{ initialized: boolean; site_name: string }>('/api/v1/auth/setup/status'),
   setup: (payload: { username: string; email: string; password: string; site_name: string; public_origin: string }) =>
     req<{ user: UserProfile }>('/api/v1/auth/setup', { method: 'POST', body: JSON.stringify(payload) }),
-  login: (login: string, password: string) =>
-    req<{ user: UserProfile }>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ login, password }) }),
+  login: (login: string, password: string, totpCode?: string) =>
+    req<{ user: UserProfile }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ login, password, ...(totpCode ? { totp_code: totpCode } : {}) }),
+    }),
   logout: () => req<{ logged_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => req<{ user: UserProfile }>('/api/v1/auth/me'),
 
@@ -112,6 +237,9 @@ export const api = {
     public_origin: string;
     channels: Channel[];
   }>('/api/v1/overview'),
+
+  analytics: (range: '24H' | '7D' | '30D' = '7D') =>
+    req<AnalyticsReport>(`/api/v1/analytics?range=${range}`),
 
   models: () => req<{ items: ModelPricing[] }>('/api/v1/models'),
 
@@ -148,4 +276,44 @@ export const api = {
 
   settings: () => req<WorkspaceSettings>('/api/v1/settings'),
   saveSettings: (s: WorkspaceSettings) => req<WorkspaceSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(s) }),
+
+  // Feature 002: Users, Wallet, Vouchers, Security/TOTP & System
+  users: () => req<{ items: UserProfile[] }>('/api/v1/users'),
+  createUser: (payload: {
+    username: string;
+    email: string;
+    password: string;
+    role: string;
+    tenant_group: string;
+    quota_usd: number;
+    initial_balance_usd: number;
+  }) => req<UserProfile>('/api/v1/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUser: (id: string, payload: { role: string; tenant_group: string; quota_usd: number; active: boolean }) =>
+    req<UserProfile>(`/api/v1/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  grantUserCredit: (id: string, amount_usd: number, reference: string) =>
+    req<{ user: UserProfile; transaction: WalletTransaction }>(`/api/v1/users/${id}/credit`, {
+      method: 'POST',
+      body: JSON.stringify({ amount_usd, reference }),
+    }),
+
+  wallet: () => req<WalletOverview>('/api/v1/wallet'),
+  redeemVoucher: (code: string) =>
+    req<{ balance_usd: number; user: UserProfile; transaction: WalletTransaction }>('/api/v1/wallet/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  vouchers: (status = 'all') => req<{ items: VoucherItem[] }>(`/api/v1/vouchers?status=${encodeURIComponent(status)}`),
+  createVouchers: (payload: { prefix: string; value_usd: number; quantity: number }) =>
+    req<{ items: VoucherItem[] }>('/api/v1/vouchers', { method: 'POST', body: JSON.stringify(payload) }),
+  voidVoucher: (code: string) => req<{ voided: boolean }>(`/api/v1/vouchers/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+
+  security: () => req<SecurityOverview>('/api/v1/security'),
+  totpEnroll: () => req<{ secret: string; otpauth_uri: string }>('/api/v1/security/totp/enroll', { method: 'POST' }),
+  totpVerify: (code: string) => req<{ totp_enabled: boolean }>('/api/v1/security/totp/verify', { method: 'POST', body: JSON.stringify({ code }) }),
+  totpDisable: (payload: { password?: string; code?: string }) =>
+    req<{ totp_enabled: boolean }>('/api/v1/security/totp/disable', { method: 'POST', body: JSON.stringify(payload) }),
+  revokeSession: (id: string) => req<{ revoked: boolean }>(`/api/v1/security/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  system: () => req<SystemTelemetry>('/api/v1/system'),
 };
