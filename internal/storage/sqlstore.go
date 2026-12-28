@@ -16,18 +16,23 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
+	"github.com/mixtusmax/norn-api/internal/cluster"
 	"github.com/mixtusmax/norn-api/internal/config"
 	"github.com/mixtusmax/norn-api/internal/domain"
 	"github.com/mixtusmax/norn-api/internal/router"
 )
 
-// SQLStore implements Store over either zero-CGO SQLite (default) or PostgreSQL (when NORN_DATABASE_URL is set).
+// SQLStore implements Store over either zero-CGO SQLite (default) or PostgreSQL (when NORN_DATABASE_URL is set),
+// with optional Redis cluster coordination and ClickHouse async log offloading for 1M+ RPM deployments.
 type SQLStore struct {
-	db       *sql.DB
-	postgres bool
-	cache    *hotCache
-	ledger   *quotaLedger
-	batch    *writeBatcher
+	db          *sql.DB
+	postgres    bool
+	cache       *hotCache
+	ledger      *quotaLedger
+	batch       *writeBatcher
+	chSink      *ClickHouseSink
+	coord       *cluster.RedisCoordinator
+	coordCancel context.CancelFunc
 }
 
 // Open initializes the configured database backend, applies idempotent migrations, and seeds defaults.
@@ -79,13 +84,66 @@ func Open(ctx context.Context, cfg config.Config) (*SQLStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if cfg.ClickHouseURL != "" {
+		sink, err := NewClickHouseSink(ClickHouseConfig{
+			Endpoint: cfg.ClickHouseURL,
+			Table:    cfg.ClickHouseTable,
+			User:     cfg.ClickHouseUser,
+			Password: cfg.ClickHousePassword,
+		})
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("init clickhouse sink: %w", err)
+		}
+		s.chSink = sink
+	}
+	if cfg.RedisURL != "" {
+		rc, err := cluster.NewRedisCoordinator(ctx, cfg.RedisURL)
+		if err != nil {
+			if s.chSink != nil {
+				_ = s.chSink.Close()
+			}
+			_ = db.Close()
+			return nil, fmt.Errorf("init redis coordinator: %w", err)
+		}
+		s.coord = rc
+		subCtx, subCancel := context.WithCancel(context.Background())
+		s.coordCancel = subCancel
+		s.cache.setPublisher(func(scope string) {
+			go func() {
+				pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = rc.PublishInvalidate(pCtx, scope)
+			}()
+		})
+		rc.SubscribeInvalidations(subCtx, func(scope string) {
+			s.cache.invalidateLocal(scope)
+		})
+	}
 	s.batch = newWriteBatcher(s)
 	return s, nil
+}
+
+// Coordinator returns the optional multi-node Redis coordinator when NORN_REDIS_URL is configured.
+func (s *SQLStore) Coordinator() *cluster.RedisCoordinator {
+	return s.coord
 }
 
 func (s *SQLStore) Close() error {
 	if s.batch != nil {
 		s.batch.Close()
+	}
+	if s.ledger != nil {
+		s.ledger.ReturnAllLeases()
+	}
+	if s.chSink != nil {
+		_ = s.chSink.Close()
+	}
+	if s.coordCancel != nil {
+		s.coordCancel()
+	}
+	if s.coord != nil {
+		_ = s.coord.Close()
 	}
 	return s.db.Close()
 }
@@ -969,66 +1027,76 @@ func (s *SQLStore) flushBatchTx(ctx context.Context, logs []domain.UsageLog, set
 	if len(logs) > 0 {
 		rollups := make(map[hourlyRollupKey]*hourlyRollupAgg, 16)
 
-		// 1. Multi-row bulk INSERT into usage_logs (reduces SQLite parse & PG network RTT by 10x-48x)
-		for start := 0; start < len(logs); start += usageLogBulkChunkSize {
-			end := start + usageLogBulkChunkSize
-			if end > len(logs) {
-				end = len(logs)
+		// 1. Multi-row bulk INSERT into usage_logs (skipped when offloaded to ClickHouse OLAP sink)
+		if s.chSink == nil {
+			for start := 0; start < len(logs); start += usageLogBulkChunkSize {
+				end := start + usageLogBulkChunkSize
+				if end > len(logs) {
+					end = len(logs)
+				}
+				chunk := logs[start:end]
+				var sb strings.Builder
+				sb.Grow(256 + len(chunk)*64)
+				sb.WriteString(`INSERT INTO usage_logs (id, created_at, user_id, api_key_id, api_key_name, model, channel_id, channel_name, inbound_protocol, status_code, status_label, retried, ttft_ms, duration_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_micros, error_summary) VALUES `)
+				args := make([]any, 0, len(chunk)*20)
+				for i, e := range chunk {
+					if i > 0 {
+						sb.WriteByte(',')
+					}
+					sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+					retried := 0
+					if e.Retried {
+						retried = 1
+					}
+					ts := e.CreatedAt
+					if ts.IsZero() {
+						ts = time.Now().UTC()
+					} else {
+						ts = ts.UTC()
+					}
+					args = append(args,
+						e.ID, ts.Format(time.RFC3339Nano), e.UserID, e.APIKeyID, e.APIKeyName, e.Model, e.ChannelID, e.ChannelName,
+						string(e.InboundProtocol), e.StatusCode, e.StatusLabel, retried, e.TTFTMs, e.DurationMs,
+						e.InputTokens, e.CacheReadTokens, e.CacheWriteTokens, e.OutputTokens, e.CostMicros, e.ErrorSummary,
+					)
+				}
+				if _, err := tx.ExecContext(ctx, s.q(sb.String()), args...); err != nil {
+					return err
+				}
 			}
-			chunk := logs[start:end]
-			var sb strings.Builder
-			sb.Grow(256 + len(chunk)*64)
-			sb.WriteString(`INSERT INTO usage_logs (id, created_at, user_id, api_key_id, api_key_name, model, channel_id, channel_name, inbound_protocol, status_code, status_label, retried, ttft_ms, duration_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_micros, error_summary) VALUES `)
-			args := make([]any, 0, len(chunk)*20)
-			for i, e := range chunk {
-				if i > 0 {
-					sb.WriteByte(',')
-				}
-				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-				retried := 0
-				if e.Retried {
-					retried = 1
-				}
-				ts := e.CreatedAt
-				if ts.IsZero() {
-					ts = time.Now().UTC()
-				} else {
-					ts = ts.UTC()
-				}
-				args = append(args,
-					e.ID, ts.Format(time.RFC3339Nano), e.UserID, e.APIKeyID, e.APIKeyName, e.Model, e.ChannelID, e.ChannelName,
-					string(e.InboundProtocol), e.StatusCode, e.StatusLabel, retried, e.TTFTMs, e.DurationMs,
-					e.InputTokens, e.CacheReadTokens, e.CacheWriteTokens, e.OutputTokens, e.CostMicros, e.ErrorSummary,
-				)
+		}
 
-				rk := hourlyRollupKey{
-					bucketTS: ts.Truncate(time.Hour).Format(time.RFC3339),
-					userID:   e.UserID,
-					model:    e.Model,
-				}
-				agg := rollups[rk]
-				if agg == nil {
-					agg = &hourlyRollupAgg{}
-					rollups[rk] = agg
-				}
-				agg.requests++
-				if e.StatusCode >= 200 && e.StatusCode < 300 {
-					agg.successReqs++
-				} else if e.StatusCode >= 400 {
-					agg.errorReqs++
-				}
-				agg.inputTokens += int64(e.InputTokens)
-				agg.cacheRead += int64(e.CacheReadTokens)
-				agg.cacheWrite += int64(e.CacheWriteTokens)
-				agg.outputTokens += int64(e.OutputTokens)
-				agg.costMicros += e.CostMicros
-				if e.TTFTMs > 0 {
-					agg.ttftSumMs += int64(e.TTFTMs)
-					agg.ttftCount++
-				}
+		for _, e := range logs {
+			ts := e.CreatedAt
+			if ts.IsZero() {
+				ts = time.Now().UTC()
+			} else {
+				ts = ts.UTC()
 			}
-			if _, err := tx.ExecContext(ctx, s.q(sb.String()), args...); err != nil {
-				return err
+			rk := hourlyRollupKey{
+				bucketTS: ts.Truncate(time.Hour).Format(time.RFC3339),
+				userID:   e.UserID,
+				model:    e.Model,
+			}
+			agg := rollups[rk]
+			if agg == nil {
+				agg = &hourlyRollupAgg{}
+				rollups[rk] = agg
+			}
+			agg.requests++
+			if e.StatusCode >= 200 && e.StatusCode < 300 {
+				agg.successReqs++
+			} else if e.StatusCode >= 400 {
+				agg.errorReqs++
+			}
+			agg.inputTokens += int64(e.InputTokens)
+			agg.cacheRead += int64(e.CacheReadTokens)
+			agg.cacheWrite += int64(e.CacheWriteTokens)
+			agg.outputTokens += int64(e.OutputTokens)
+			agg.costMicros += e.CostMicros
+			if e.TTFTMs > 0 {
+				agg.ttftSumMs += int64(e.TTFTMs)
+				agg.ttftCount++
 			}
 		}
 
@@ -1070,14 +1138,27 @@ func (s *SQLStore) flushBatchTx(ctx context.Context, logs []domain.UsageLog, set
 				userAgg[st.userID] += st.actualMicros
 			}
 		}
+		// Sort primary keys lexicographically before updating to prevent cross-node AB-BA row-lock deadlocks on PostgreSQL.
+		keyIDs := make([]string, 0, len(keyAgg))
+		for kid := range keyAgg {
+			keyIDs = append(keyIDs, kid)
+		}
+		sort.Strings(keyIDs)
+		userIDs := make([]string, 0, len(userAgg))
+		for uid := range userAgg {
+			userIDs = append(userIDs, uid)
+		}
+		sort.Strings(userIDs)
+
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		for kid, delta := range keyAgg {
+		for _, kid := range keyIDs {
 			_, _ = tx.ExecContext(ctx, s.q(`
 				UPDATE api_keys SET spent_micros = spent_micros + ?, last_used_at = ? WHERE id = ?`),
-				delta, now, kid,
+				keyAgg[kid], now, kid,
 			)
 		}
-		for uid, delta := range userAgg {
+		for _, uid := range userIDs {
+			delta := userAgg[uid]
 			_, _ = tx.ExecContext(ctx, s.q(`
 				UPDATE users
 				SET spent_micros = spent_micros + ?,
@@ -1165,6 +1246,9 @@ func scanModel(sc rowScanner) (domain.ModelPricing, error) {
 }
 
 func (s *SQLStore) AppendUsageLog(ctx context.Context, e domain.UsageLog) error {
+	if s.chSink != nil {
+		s.chSink.Enqueue(e)
+	}
 	if s.batch != nil {
 		s.batch.enqueueLog(e)
 		return nil

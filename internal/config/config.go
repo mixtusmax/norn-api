@@ -29,6 +29,11 @@ type Config struct {
 	SSEPingIntervalSec       int
 	MaxInFlight              int
 	MaxHeapMB                int
+	RedisURL                 string
+	ClickHouseURL            string
+	ClickHouseTable          string
+	ClickHouseUser           string
+	ClickHousePassword       string
 	WebDir                   string
 	MetricsToken             string
 
@@ -76,6 +81,11 @@ func Load() (Config, error) {
 		SSEPingIntervalSec:       envInt("NORN_SSE_PING_INTERVAL_SEC", 15),
 		MaxInFlight:              envInt("NORN_MAX_INFLIGHT", 0),
 		MaxHeapMB:                envInt("NORN_MAX_HEAP_MB", 0),
+		RedisURL:                 strings.TrimSpace(os.Getenv("NORN_REDIS_URL")),
+		ClickHouseURL:            strings.TrimSpace(os.Getenv("NORN_CLICKHOUSE_URL")),
+		ClickHouseTable:          envString("NORN_CLICKHOUSE_TABLE", "norn_usage_logs"),
+		ClickHouseUser:           strings.TrimSpace(os.Getenv("NORN_CLICKHOUSE_USER")),
+		ClickHousePassword:       strings.TrimSpace(os.Getenv("NORN_CLICKHOUSE_PASSWORD")),
 		WebDir:                   envString("NORN_WEB_DIR", "./web/dist"),
 		MetricsToken:             strings.TrimSpace(os.Getenv("NORN_METRICS_TOKEN")),
 

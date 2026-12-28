@@ -23,6 +23,7 @@ type SelectRequest struct {
 	ExcludeIDs    map[string]bool
 	Now           time.Time
 	MaxCandidates int
+	Load          *LoadTracker
 }
 
 // ChannelIndex is a read-only, pre-compiled O(1) routing snapshot built once per channel cache refresh.
@@ -237,11 +238,21 @@ func orderEligible(eligible []domain.Channel, req SelectRequest) []domain.Channe
 	if len(eligible) <= 1 {
 		return eligible
 	}
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	scored := make([]scoredChannel, len(eligible))
 	for i, ch := range eligible {
-		sc := 0.0
+		sc := float64(ch.Weight)
+		if sc <= 0 {
+			sc = 1
+		}
 		if req.StickyKey != "" {
 			sc = hrwScore(req.StickyKey, ch.ID, ch.Weight)
+		}
+		if req.Load != nil {
+			sc *= req.Load.PressureMultiplier(ch.ID, ch.Weight, now)
 		}
 		scored[i] = scoredChannel{ch: ch, score: sc}
 	}
@@ -256,7 +267,7 @@ func orderEligible(eligible []domain.Channel, req SelectRequest) []domain.Channe
 		if a.Priority != b.Priority {
 			return a.Priority > b.Priority
 		}
-		if req.StickyKey != "" && scored[i].score != scored[j].score {
+		if (req.StickyKey != "" || req.Load != nil) && scored[i].score != scored[j].score {
 			return scored[i].score > scored[j].score
 		}
 		if a.Weight != b.Weight {

@@ -93,20 +93,24 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
 		return
 	}
+	if !s.checkTierOverload(w, r, keyRec.TenantGroup) {
+		return
+	}
 
-	if ok, retryAfter := s.limiter.Allow("apikey:"+keyRec.ID, keyRec.RPMLimit, maxInt(1, keyRec.RPMLimit/10), time.Now().UTC()); !ok {
+	if ok, retryAfter := s.allowGatewayRPM(r.Context(), keyRec.ID, keyRec.RPMLimit); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(maxInt(1, int(retryAfter.Seconds())+1)))
 		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readRequestBody(r)
 	if err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large or unreadable")
 		return
 	}
 
 	req, err := relay.DecodeRequest(proto, pathModel, body)
+	body = nil // release raw HTTP slice immediately before downstream pipeline & streaming
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -125,6 +129,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		StripReasoningLegacy:     ws.StripReasoningLegacy,
 		PreserveCacheBreakpoints: ws.PreserveCacheBreakpoints,
 		SSEPingIntervalMs:        s.cfg.SSEPingIntervalSec * 1000,
+		LoadTracker:              s.loadTracker,
 	}
 	if req.Pipeline.StrictToolSchema && len(req.Tools) > 0 {
 		if err := relay.ValidateToolSchemas(req.Tools); err != nil {
@@ -134,9 +139,10 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	requestedModel := req.Model
-	req.Model = resolveModelAlias(req.Model, ws)
+	resolvedModel := resolveModelAlias(req.Model, ws)
+	req.Model = resolvedModel
 
-	if !security.MatchPattern(keyRec.AllowedModels, req.Model) && !security.MatchPattern(keyRec.AllowedModels, requestedModel) {
+	if !security.MatchPattern(keyRec.AllowedModels, resolvedModel) && !security.MatchPattern(keyRec.AllowedModels, requestedModel) {
 		writeError(w, http.StatusForbidden, "model not permitted for this API key")
 		return
 	}
@@ -169,10 +175,11 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	candidates, err := routeIdx.RankCandidates(router.SelectRequest{
-		Model:         req.Model,
+		Model:         resolvedModel,
 		Group:         keyRec.TenantGroup,
-		StickyKey:     keyRec.ID + ":" + req.Model,
+		StickyKey:     keyRec.ID + ":" + resolvedModel,
 		MaxCandidates: retryBudget + 1,
+		Load:          s.loadTracker,
 	})
 	if err != nil {
 		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
@@ -181,9 +188,9 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	reqID := security.GenerateID("norn")
-	res := relay.Forward(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.decryptChannelKey, s.recordChannelHealth)
+	res := relay.ForwardPtr(r.Context(), s.upstreamHTTP, w, reqID, &req, candidates, retryBudget, s.decryptChannelKey, s.recordChannelHealth)
 
-	pricing, _ := s.store.GetModel(context.Background(), req.Model)
+	pricing, _ := s.store.GetModel(context.Background(), resolvedModel)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
 
 	// Settle using detached background context so abrupt client disconnect still releases quota reservation & logs usage
@@ -202,7 +209,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		UserID:           keyRec.UserID,
 		APIKeyID:         keyRec.ID,
 		APIKeyName:       keyRec.Name,
-		Model:            req.Model,
+		Model:            resolvedModel,
 		ChannelID:        res.Channel.ID,
 		ChannelName:      res.Channel.Name,
 		InboundProtocol:  proto,
@@ -241,19 +248,23 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
 		return
 	}
+	if !s.checkTierOverload(w, r, keyRec.TenantGroup) {
+		return
+	}
 
-	if ok, retryAfter := s.limiter.Allow("apikey:"+keyRec.ID, keyRec.RPMLimit, maxInt(1, keyRec.RPMLimit/10), time.Now().UTC()); !ok {
+	if ok, retryAfter := s.allowGatewayRPM(r.Context(), keyRec.ID, keyRec.RPMLimit); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(maxInt(1, int(retryAfter.Seconds())+1)))
 		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readRequestBody(r)
 	if err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large or unreadable")
 		return
 	}
 	req, err := relay.DecodeEmbeddingRequest(body)
+	body = nil
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -302,6 +313,7 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 		Group:         keyRec.TenantGroup,
 		StickyKey:     keyRec.ID + ":" + req.Model,
 		MaxCandidates: retryBudget + 1,
+		Load:          s.loadTracker,
 	})
 	if err != nil {
 		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
@@ -342,6 +354,17 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 		CostMicros:      costMicros,
 		ErrorSummary:    errSummary,
 	})
+}
+
+func (s *Server) allowGatewayRPM(ctx context.Context, keyID string, rpmLimit int) (bool, time.Duration) {
+	burst := maxInt(1, rpmLimit/10)
+	now := time.Now().UTC()
+	if s.coord != nil {
+		if allowed, retryAfter, err := s.coord.AllowGCRA(ctx, "apikey:"+keyID, rpmLimit, burst, now); err == nil {
+			return allowed, retryAfter
+		}
+	}
+	return s.limiter.Allow("apikey:"+keyID, rpmLimit, burst, now)
 }
 
 func (s *Server) recordChannelHealth(ctx context.Context, ch domain.Channel, healthy bool, detail string, ttftMs int, cooldown *time.Time) {
@@ -389,6 +412,21 @@ func statusLabel(code int, retried bool) string {
 		return "499 Aborted"
 	}
 	return fmt.Sprintf("%d Error", code)
+}
+
+func readRequestBody(r *http.Request) ([]byte, error) {
+	if r.ContentLength > 0 && r.ContentLength <= 16<<20 {
+		buf := make([]byte, r.ContentLength)
+		n, err := io.ReadFull(r.Body, buf)
+		if err == nil || errors.Is(err, io.ErrUnexpectedEOF) {
+			return buf[:n], nil
+		}
+		if !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		return buf[:n], nil
+	}
+	return io.ReadAll(r.Body)
 }
 
 func maxInt(a, b int) int {

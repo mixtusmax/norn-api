@@ -14,8 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mixtusmax/norn-api/internal/cluster"
 	"github.com/mixtusmax/norn-api/internal/config"
 	"github.com/mixtusmax/norn-api/internal/observability"
+	"github.com/mixtusmax/norn-api/internal/router"
 	"github.com/mixtusmax/norn-api/internal/security"
 	"github.com/mixtusmax/norn-api/internal/storage"
 	"github.com/mixtusmax/norn-api/internal/version"
@@ -28,8 +30,10 @@ type Server struct {
 	cfg          config.Config
 	store        storage.Store
 	box          *security.SecretBox
-	limiter      *security.GCRALimiter
-	metrics      *observability.Metrics
+	limiter        *security.GCRALimiter
+	coord          *cluster.RedisCoordinator
+	loadTracker    *router.LoadTracker
+	metrics        *observability.Metrics
 	upstreamHTTP *http.Client
 	probeHTTP    *http.Client
 	startedAt      time.Time
@@ -55,11 +59,17 @@ func New(cfg config.Config, store storage.Store) (*Server, error) {
 	if cfg.UpstreamHeaderTimeoutSec == 0 {
 		headerTimeout = 120 * time.Second
 	}
+	var coord *cluster.RedisCoordinator
+	if cp, ok := store.(interface{ Coordinator() *cluster.RedisCoordinator }); ok {
+		coord = cp.Coordinator()
+	}
 	s := &Server{
 		cfg:            cfg,
 		store:          store,
 		box:            box,
 		limiter:        security.NewGCRALimiter(),
+		coord:          coord,
+		loadTracker:    router.NewLoadTracker(),
 		metrics:        observability.NewMetrics(now),
 		upstreamHTTP:   security.NewSSRFProtectedClientWithHeaderTimeout(cfg.AllowPrivateUpstreams, 0, headerTimeout),
 		probeHTTP:      security.NewSSRFProtectedClientWithHeaderTimeout(cfg.AllowPrivateUpstreams, 10*time.Second, 10*time.Second),
@@ -110,6 +120,32 @@ func (s *Server) writeOverloaded(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, http.StatusServiceUnavailable, "gateway overloaded, please retry")
+}
+
+// checkTierOverload enforces priority-tiered load shedding when NORN_MAX_INFLIGHT is configured:
+// >80% sheds default/free traffic, >90% sheds pro traffic, reserving the final 10% lane for enterprise.
+func (s *Server) checkTierOverload(w http.ResponseWriter, r *http.Request, tenantGroup string) bool {
+	if s.cfg.MaxInFlight <= 0 {
+		return true
+	}
+	cur := s.inFlight.Load()
+	pct := cur * 100 / int64(s.cfg.MaxInFlight)
+	switch strings.ToLower(strings.TrimSpace(tenantGroup)) {
+	case "enterprise":
+		return true
+	case "pro":
+		if pct > 90 {
+			s.writeOverloaded(w, r)
+			return false
+		}
+		return true
+	default:
+		if pct > 80 {
+			s.writeOverloaded(w, r)
+			return false
+		}
+		return true
+	}
 }
 
 // decryptChannelKey caches AES-256-GCM decryptions keyed by ciphertext (each rotation uses a fresh random 96-bit nonce).

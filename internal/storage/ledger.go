@@ -6,9 +6,13 @@ import (
 	"errors"
 	"hash/fnv"
 	"sync"
+	"time"
 )
 
-const quotaLedgerShards = 64
+const (
+	quotaLedgerShards             = 64
+	defaultRedisLeaseMicros int64 = 1_000_000 // $1.00 batch lease slice per node from Redis
+)
 
 // QuotaReservation records the exact atomic in-flight pre-holds reserved for a single gateway request.
 type QuotaReservation struct {
@@ -73,7 +77,26 @@ func (l *quotaLedger) ensureUserLoaded(ctx context.Context, userID string) error
 	}
 	sh.mu.Unlock()
 
-	// Hydrate outside shard mutex so SQLite/PG I/O never blocks concurrent shards or batch flusher.
+	// Cluster mode: lease balance slice from Redis instead of hydrating full balance onto every node.
+	if l.store.coord != nil {
+		granted, err := l.acquireRedisLease(ctx, userID, defaultRedisLeaseMicros)
+		if err == nil {
+			sh.mu.Lock()
+			e, ok := sh.users[userID]
+			if !ok {
+				sh.users[userID] = &userQuotaEntry{balanceMicros: granted, loaded: true}
+			} else if !e.loaded {
+				e.balanceMicros += granted
+				e.loaded = true
+			} else if granted > 0 {
+				e.balanceMicros += granted
+			}
+			sh.mu.Unlock()
+			return nil
+		}
+	}
+
+	// Single-node mode (or Redis fallback): hydrate exact balance outside shard mutex.
 	if l.store.batch != nil {
 		l.store.batch.Flush()
 	}
@@ -96,6 +119,33 @@ func (l *quotaLedger) ensureUserLoaded(ctx context.Context, userID string) error
 	}
 	sh.mu.Unlock()
 	return nil
+}
+
+func (l *quotaLedger) acquireRedisLease(ctx context.Context, userID string, wantMicros int64) (int64, error) {
+	granted, err := l.store.coord.AcquireLease(ctx, userID, wantMicros)
+	if err != nil {
+		return 0, err
+	}
+	if granted >= 0 {
+		return granted, nil
+	}
+	// Key cold in Redis: hydrate once from DB (SET NX) and re-acquire lease atomically.
+	if l.store.batch != nil {
+		l.store.batch.Flush()
+	}
+	var bal int64
+	if err := l.store.db.QueryRowContext(ctx, l.store.q(`SELECT balance_micros FROM users WHERE id = ?`), userID).Scan(&bal); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	_ = l.store.coord.HydrateWalletBalance(ctx, userID, bal)
+	granted, err = l.store.coord.AcquireLease(ctx, userID, wantMicros)
+	if err != nil || granted < 0 {
+		return 0, err
+	}
+	return granted, nil
 }
 
 func (l *quotaLedger) ensureKeyLoaded(ctx context.Context, keyID string) error {
@@ -150,6 +200,21 @@ func (l *quotaLedger) Reserve(ctx context.Context, keyID, userID string, capMicr
 		sh.mu.Lock()
 		e := sh.users[userID]
 		avail := e.balanceMicros - e.inFlightMicros
+		if avail <= 0 && l.store.coord != nil {
+			sh.mu.Unlock()
+			want := defaultRedisLeaseMicros
+			if holdMicros > want {
+				want = holdMicros
+			}
+			if granted, err := l.acquireRedisLease(ctx, userID, want); err == nil && granted > 0 {
+				sh.mu.Lock()
+				e = sh.users[userID]
+				e.balanceMicros += granted
+				avail = e.balanceMicros - e.inFlightMicros
+			} else {
+				return QuotaReservation{}, ErrInsufficientBalance
+			}
+		}
 		if avail <= 0 {
 			sh.mu.Unlock()
 			return QuotaReservation{}, ErrInsufficientBalance
@@ -240,9 +305,15 @@ func (l *quotaLedger) Settle(res QuotaReservation, actualMicros int64) {
 	}
 }
 
-// CreditUser adds a committed wallet credit delta into the live shard without losing in-flight holds.
+// CreditUser adds a committed wallet credit delta into the live shard (and shared Redis counter if clustered).
 func (l *quotaLedger) CreditUser(userID string, deltaMicros int64) {
 	if userID == "" || deltaMicros == 0 {
+		return
+	}
+	if l.store.coord != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = l.store.coord.ReturnLease(ctx, userID, deltaMicros)
+		cancel()
 		return
 	}
 	sh := &l.userShards[ledgerShardIdx(userID)]
@@ -254,6 +325,27 @@ func (l *quotaLedger) CreditUser(userID string, deltaMicros int64) {
 		}
 	}
 	sh.mu.Unlock()
+}
+
+// ReturnAllLeases returns all unused per-node leased wallet slices back to Redis on graceful shutdown.
+func (l *quotaLedger) ReturnAllLeases() {
+	if l.store.coord == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for i := range l.userShards {
+		sh := &l.userShards[i]
+		sh.mu.Lock()
+		for uid, e := range sh.users {
+			if e.loaded && e.balanceMicros > 0 {
+				unused := e.balanceMicros
+				e.balanceMicros = 0
+				_ = l.store.coord.ReturnLease(ctx, uid, unused)
+			}
+		}
+		sh.mu.Unlock()
+	}
 }
 
 // ApplyExternalSpend syncs a non-reserved spend (e.g., Playground invocation) into the live ledger.

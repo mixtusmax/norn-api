@@ -6,6 +6,7 @@ import (
 
 	"github.com/mixtusmax/norn-api/internal/billing"
 	"github.com/mixtusmax/norn-api/internal/domain"
+	"github.com/mixtusmax/norn-api/internal/router"
 )
 
 // CacheControl represents provider prompt-cache breakpoint annotations (e.g., Anthropic ephemeral cache).
@@ -50,6 +51,7 @@ type PipelineOptions struct {
 	StripReasoningLegacy     bool
 	PreserveCacheBreakpoints bool
 	SSEPingIntervalMs        int
+	LoadTracker              *router.LoadTracker
 }
 
 // CanonicalMessage is the RelayKit protocol-neutral message representation supporting both plain text and rich parts.
@@ -111,6 +113,20 @@ type CanonicalRequest struct {
 	Stream          bool
 	Pipeline        PipelineOptions
 	RawBody         []byte
+}
+
+// ReleasePayload clears large prompt, tool, and raw request body buffers once the upstream
+// response has committed (point of no return), preventing 250K+ concurrent SSE streams from
+// retaining gigabytes of dead request payloads in live heap memory.
+func (r *CanonicalRequest) ReleasePayload() {
+	if r == nil {
+		return
+	}
+	r.RawBody = nil
+	r.Messages = nil
+	r.Tools = nil
+	r.SystemBlocks = nil
+	r.SystemPrompt = ""
 }
 
 // EffectiveSystemBlocks returns structured system blocks, falling back to SystemPrompt.

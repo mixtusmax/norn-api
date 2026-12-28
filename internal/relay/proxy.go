@@ -16,8 +16,10 @@ import (
 	"github.com/mixtusmax/norn-api/internal/router"
 )
 
+// 8 KiB initial SSE reader buffer keeps 250K concurrent SSE streams lean (~2 GB vs ~8 GB at 32 KiB)
+// while bufio.Reader.ReadBytes still handles arbitrarily long lines cleanly.
 var sseReaderPool = sync.Pool{
-	New: func() any { return bufio.NewReaderSize(nil, 32*1024) },
+	New: func() any { return bufio.NewReaderSize(nil, 8*1024) },
 }
 
 var bodyBufPool = sync.Pool{
@@ -71,6 +73,22 @@ func Forward(
 	decrypt ChannelSecretResolver,
 	recordHealth HealthRecorder,
 ) ForwardResult {
+	return ForwardPtr(ctx, client, w, reqID, &req, candidates, retryBudget, decrypt, recordHealth)
+}
+
+// ForwardPtr executes Forward while releasing large request payload slices directly on *req as soon
+// as upstream response headers commit (zero-retention SSE streaming).
+func ForwardPtr(
+	ctx context.Context,
+	client *http.Client,
+	w http.ResponseWriter,
+	reqID string,
+	req *CanonicalRequest,
+	candidates []domain.Channel,
+	retryBudget int,
+	decrypt ChannelSecretResolver,
+	recordHealth HealthRecorder,
+) ForwardResult {
 	start := time.Now()
 	maxAttempts := 1 + retryBudget
 	if maxAttempts > len(candidates) {
@@ -80,6 +98,7 @@ func Forward(
 	var lastErrSummary string
 	var lastStatus int
 	var lastChannel domain.Channel
+	loadTracker := req.Pipeline.LoadTracker
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		ch := candidates[attempt]
@@ -92,7 +111,7 @@ func Forward(
 			continue
 		}
 
-		bodyBytes, err := EncodeUpstreamRequest(ch.Protocol, req)
+		bodyBytes, err := EncodeUpstreamRequest(ch.Protocol, *req)
 		if err != nil {
 			lastStatus = http.StatusBadRequest
 			lastErrSummary = "protocol encode error"
@@ -115,9 +134,13 @@ func Forward(
 		}
 		applyUpstreamAuth(upReq, ch.Protocol, upstreamKey)
 
+		releaseLoad := loadTracker.Acquire(ch.ID)
 		attemptStart := time.Now()
 		resp, err := client.Do(upReq)
+		bodyBytes = nil
+		upReq = nil
 		if err != nil {
+			releaseLoad()
 			if ctx.Err() != nil {
 				return ForwardResult{
 					Channel: ch, StatusCode: 499, Retried: attempt > 0,
@@ -130,10 +153,12 @@ func Forward(
 			lastErrSummary = "upstream connection failed"
 			continue
 		}
+		loadTracker.RecordRateLimitHeaders(ch.ID, resp.Header, time.Now())
 
 		// Pre-first-byte retryable upstream failure (429 / 5xx)
 		if isRetryableStatus(resp.StatusCode) {
 			_ = resp.Body.Close()
+			releaseLoad()
 			markFailed(ctx, ch, fmt.Sprintf("HTTP %d", resp.StatusCode), recordHealth)
 			lastStatus = resp.StatusCode
 			lastErrSummary = fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode)
@@ -143,6 +168,8 @@ func Forward(
 		// Non-retryable upstream 4xx error (do not retry; return sanitized error to client)
 		if resp.StatusCode >= 400 {
 			_ = resp.Body.Close()
+			releaseLoad()
+			req.ReleasePayload()
 			w.Header().Set("X-Norn-Request-Id", reqID)
 			w.Header().Set("X-Norn-Channel", ch.Name)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -157,6 +184,8 @@ func Forward(
 		}
 
 		// Success: commit response headers to client (point of no return — zero retries after this line!)
+		// Immediately release large prompt/tool/raw payload buffers so long SSE streams never pin dead RAM.
+		req.ReleasePayload()
 		ttftMs := int(time.Since(attemptStart).Milliseconds())
 		if ttftMs < 1 {
 			ttftMs = 1
@@ -171,9 +200,10 @@ func Forward(
 				pingInterval := time.Duration(req.Pipeline.SSEPingIntervalMs) * time.Millisecond
 				res = streamPassthrough(ctx, w, resp, ch, ttftMs, start, attempt > 0, stripSSE, pingInterval)
 			} else {
-				res = streamTranslate(ctx, w, resp, reqID, req, ch, ttftMs, start, attempt > 0)
+				res = streamTranslate(ctx, w, resp, reqID, *req, ch, ttftMs, start, attempt > 0)
 			}
 			_ = resp.Body.Close()
+			releaseLoad()
 			if !res.Aborted && recordHealth != nil {
 				recordHealth(ctx, ch, true, "Healthy", ttftMs, nil)
 			}
@@ -182,6 +212,7 @@ func Forward(
 
 		rawResp, readErr := readBodyPooled(resp.Body, 16<<20)
 		_ = resp.Body.Close()
+		releaseLoad()
 		if readErr != nil {
 			if ctx.Err() != nil {
 				return ForwardResult{

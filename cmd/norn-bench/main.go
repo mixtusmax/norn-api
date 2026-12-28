@@ -13,7 +13,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +31,8 @@ func main() {
 	stream := flag.Bool("stream", false, "SSE streaming mode")
 	capped := flag.Bool("capped", false, "use hard-capped API key ($10000 cap)")
 	numChannels := flag.Int("channels", 1, "number of provisioned upstream channels")
+	slowMs := flag.Int("slow-ms", 0, "simulate slow upstream SSE stream duration in ms (for long-connection memory profiling)")
+	promptKB := flag.Int("prompt-kb", 0, "pad prompt payload size in KiB to verify zero-retention SSE heap diet")
 	flag.Parse()
 
 	// 1. Ultra-fast mock upstream (keep-alive enabled, minimal allocs)
@@ -42,6 +46,19 @@ func main() {
 		if *stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
+			if *slowMs > 0 {
+				fl, _ := w.(http.Flusher)
+				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl_b\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello \"}}]}\n\n"))
+				if fl != nil {
+					fl.Flush()
+				}
+				time.Sleep(time.Duration(*slowMs) * time.Millisecond)
+				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl_b\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"}}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30}}\n\ndata: [DONE]\n\n"))
+				if fl != nil {
+					fl.Flush()
+				}
+				return
+			}
 			_, _ = w.Write(sseResp)
 			return
 		}
@@ -135,13 +152,21 @@ func main() {
 	}
 	client := &http.Client{Transport: tr, Timeout: 30 * time.Second}
 
-	payload := []byte(`{"model":"gpt-5.2-codex","messages":[{"role":"user","content":"ping"}]}`)
+	msgText := "ping"
+	if *promptKB > 0 {
+		msgText = strings.Repeat("a", *promptKB*1024)
+	}
+	payload := []byte(fmt.Sprintf(`{"model":"gpt-5.2-codex","messages":[{"role":"user","content":"%s"}]}`, msgText))
 	if *stream {
-		payload = []byte(`{"model":"gpt-5.2-codex","stream":true,"messages":[{"role":"user","content":"ping"}]}`)
+		payload = []byte(fmt.Sprintf(`{"model":"gpt-5.2-codex","stream":true,"messages":[{"role":"user","content":"%s"}]}`, msgText))
 	}
 
-	// Warmup 50 reqs
-	for i := 0; i < 50; i++ {
+	// Warmup 50 reqs (skip slow sleep warmup if slow-ms > 0)
+	warmCount := 50
+	if *slowMs > 0 {
+		warmCount = 2
+	}
+	for i := 0; i < warmCount; i++ {
 		req, _ := http.NewRequest(http.MethodPost, gwURL+"/v1/chat/completions", bytes.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+kOut.RawSecret)
 		req.Header.Set("Content-Type", "application/json")
@@ -150,6 +175,39 @@ func main() {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
+	}
+
+	var peakHeapBytes atomic.Uint64
+	var peakGoroutines atomic.Int64
+	memStop := make(chan struct{})
+	if *slowMs > 0 {
+		runtime.GC()
+		go func() {
+			tk := time.NewTicker(100 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				select {
+				case <-memStop:
+					return
+				case <-tk.C:
+					var ms runtime.MemStats
+					runtime.ReadMemStats(&ms)
+					for {
+						cur := peakHeapBytes.Load()
+						if ms.HeapAlloc <= cur || peakHeapBytes.CompareAndSwap(cur, ms.HeapAlloc) {
+							break
+						}
+					}
+					g := int64(runtime.NumGoroutine())
+					for {
+						cur := peakGoroutines.Load()
+						if g <= cur || peakGoroutines.CompareAndSwap(cur, g) {
+							break
+						}
+					}
+				}
+			}
+		}()
 	}
 
 	latencies := make([]int64, *totalReqs)
@@ -195,6 +253,7 @@ func main() {
 	}
 	wg.Wait()
 	elapsed := time.Since(start)
+	close(memStop)
 
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	pct := func(p float64) float64 {
@@ -227,4 +286,10 @@ func main() {
 	}
 	fmt.Printf("  └─ verified persisted_logs=%d spent=$%.4f remaining_balance=$%.4f\n",
 		stats.Requests24h, users[0].SpentUSD, users[0].BalanceUSD)
+	if *slowMs > 0 {
+		peakMB := float64(peakHeapBytes.Load()) / (1024 * 1024)
+		kbPerStream := float64(peakHeapBytes.Load()) / 1024.0 / float64(*concurrency)
+		fmt.Printf("  └─ long-SSE profile: peak_heap=%.1fMB (~%.1f KB/concurrent-stream, incl. client+mock+gateway) peak_goroutines=%d prompt=%dKB slow=%dms\n",
+			peakMB, kbPerStream, peakGoroutines.Load(), *promptKB, *slowMs)
+	}
 }

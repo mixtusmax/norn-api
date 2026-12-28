@@ -356,3 +356,84 @@ func TestSSEKeepAlivePingOnSilentUpstream(t *testing.T) {
 		t.Fatalf("expected keep-alive ping and final content in SSE body, got %q", body)
 	}
 }
+
+// TestTieredPriorityOverloadShedding verifies that above 80% of MaxInFlight, default/free traffic
+// is shed with 503 while enterprise traffic continues to be served cleanly.
+func TestTieredPriorityOverloadShedding(t *testing.T) {
+	release := make(chan struct{})
+	var entered atomic.Int32
+	mockUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Block") == "1" {
+			entered.Add(1)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c_tier","object":"chat.completion","model":"gpt-5.2-codex","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+	}))
+	defer mockUp.Close()
+
+	cfg := config.Config{
+		Addr:                  "127.0.0.1:0",
+		PublicOrigin:          "http://localhost:3080",
+		SiteName:              "Norn Tier",
+		Env:                   "test",
+		DataFile:              filepath.Join(t.TempDir(), "tier.db"),
+		MasterKey:             "test-master-key-tiered-shed-32byt",
+		AllowPrivateUpstreams: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		MaxBodyBytes:          10 << 20,
+		MaxInFlight:           10, // 85% = 9 in-flight -> sheds default (>80%) while admitting enterprise (<=100%)
+	}
+	st, err := storage.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("storage.Open failed: %v", err)
+	}
+	defer st.Close()
+	srv, err := New(cfg, st)
+	if err != nil {
+		t.Fatalf("server.New failed: %v", err)
+	}
+
+	adminCookie, _ := setupRootAdmin(t, srv)
+	chReq := httptest.NewRequest(http.MethodPost, "/api/v1/channels", bytes.NewBufferString(`{"name":"Tier-Up","provider":"openai","protocol":"openai_chat","base_url":"`+mockUp.URL+`","api_key":"sk-tier","groups":["enterprise","default"],"models":["*"],"status":"healthy","priority":10,"weight":100}`))
+	chReq.AddCookie(adminCookie)
+	srv.ServeHTTP(httptest.NewRecorder(), chReq)
+
+	// Create 1 enterprise key & 1 default-tier key
+	entKeyReq := httptest.NewRequest(http.MethodPost, "/api/v1/keys", bytes.NewBufferString(`{"name":"ent-key","tenant_group":"enterprise","allowed_models":["*"],"cap_usd":0,"rpm_limit":1000}`))
+	entKeyReq.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, entKeyReq)
+	var entKey struct{ RawSecret string `json:"raw_secret"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &entKey)
+
+	defKeyReq := httptest.NewRequest(http.MethodPost, "/api/v1/keys", bytes.NewBufferString(`{"name":"def-key","tenant_group":"default","allowed_models":["*"],"cap_usd":0,"rpm_limit":1000}`))
+	defKeyReq.AddCookie(adminCookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, defKeyReq)
+	var defKey struct{ RawSecret string `json:"raw_secret"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &defKey)
+
+	// Hold 8 slots (80% saturated); 9th request brings utilization to 90% (>80%!)
+	srv.inFlight.Store(8)
+	defer srv.inFlight.Store(0)
+
+	// Default-tier request at 90% utilization MUST be shed with 503
+	defReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"model":"gpt-5.2-codex","messages":[{"role":"user","content":"hi"}]}`))
+	defReq.Header.Set("Authorization", "Bearer "+defKey.RawSecret)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, defReq)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected default-tier request shed with 503 at 90%% load, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Enterprise-tier request at 90% utilization MUST still succeed 200 OK
+	entReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"model":"gpt-5.2-codex","messages":[{"role":"user","content":"hi"}]}`))
+	entReq.Header.Set("Authorization", "Bearer "+entKey.RawSecret)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, entReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected enterprise-tier request admitted (200) at 90%% load, got %d: %s", rec.Code, rec.Body.String())
+	}
+	close(release)
+	_ = entered.Load()
+}

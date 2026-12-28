@@ -31,6 +31,8 @@ type hotCache struct {
 	modelsExp time.Time
 
 	apiKeys map[string]cachedAPIKey
+
+	onPublish func(scope string)
 }
 
 type cachedAPIKey struct {
@@ -44,28 +46,60 @@ func newHotCache() *hotCache {
 	}
 }
 
-func (c *hotCache) invalidateSettings() {
+func (c *hotCache) setPublisher(fn func(scope string)) {
 	c.mu.Lock()
-	c.hasSettings = false
+	c.onPublish = fn
 	c.mu.Unlock()
+}
+
+func (c *hotCache) publish(scope string) {
+	c.mu.RLock()
+	fn := c.onPublish
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(scope)
+	}
+}
+
+// invalidateLocal clears local L1 cache entries without re-broadcasting (called by Pub/Sub listener).
+func (c *hotCache) invalidateLocal(scope string) {
+	c.mu.Lock()
+	switch scope {
+	case "settings":
+		c.hasSettings = false
+	case "channels":
+		c.hasChannels = false
+	case "models":
+		c.hasModels = false
+	case "keys":
+		clear(c.apiKeys)
+	case "all":
+		c.hasSettings = false
+		c.hasChannels = false
+		c.hasModels = false
+		clear(c.apiKeys)
+	}
+	c.mu.Unlock()
+}
+
+func (c *hotCache) invalidateSettings() {
+	c.invalidateLocal("settings")
+	c.publish("settings")
 }
 
 func (c *hotCache) invalidateChannels() {
-	c.mu.Lock()
-	c.hasChannels = false
-	c.mu.Unlock()
+	c.invalidateLocal("channels")
+	c.publish("channels")
 }
 
 func (c *hotCache) invalidateModels() {
-	c.mu.Lock()
-	c.hasModels = false
-	c.mu.Unlock()
+	c.invalidateLocal("models")
+	c.publish("models")
 }
 
 func (c *hotCache) invalidateAllAPIKeys() {
-	c.mu.Lock()
-	clear(c.apiKeys)
-	c.mu.Unlock()
+	c.invalidateLocal("keys")
+	c.publish("keys")
 }
 
 func (c *hotCache) getSettings(now time.Time) (domain.WorkspaceSettings, bool) {
