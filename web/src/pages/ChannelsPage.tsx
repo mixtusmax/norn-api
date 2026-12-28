@@ -5,6 +5,8 @@ export function ChannelsPage() {
   const [items, setItems] = useState<Channel[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [probing, setProbing] = useState<Record<string, boolean>>({});
+  const [probingAll, setProbingAll] = useState(false);
+  const [okMsg, setOkMsg] = useState('');
   const [err, setErr] = useState('');
 
   const [name, setName] = useState('');
@@ -56,6 +58,21 @@ export function ChannelsPage() {
     }
   };
 
+  const probeAll = async () => {
+    setErr('');
+    setOkMsg('');
+    setProbingAll(true);
+    try {
+      const res = await api.probeAllChannels();
+      setItems(res.items);
+      setOkMsg(`Probed ${res.probed} active channel(s).`);
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setProbingAll(false);
+    }
+  };
+
   const toggleDisable = async (ch: Channel) => {
     const nextStatus = ch.status === 'disabled' ? 'healthy' : 'disabled';
     await api.updateChannel(ch.id, { ...ch, status: nextStatus, api_key: '' });
@@ -69,12 +86,18 @@ export function ChannelsPage() {
           <h1 className="page-title">Channels & Routing</h1>
           <p className="page-desc">AES-256-GCM encrypted upstream providers with SSRF-protected live health probes.</p>
         </div>
-        <button className="btn btn-primary" onClick={() => setShowAdd((v) => !v)}>
-          {showAdd ? 'Cancel' : '+ Add Channel'}
-        </button>
+        <div className="head-actions">
+          <button className="btn" disabled={probingAll} onClick={probeAll}>
+            {probingAll ? 'Probing All...' : 'Probe All'}
+          </button>
+          <button className="btn btn-primary" onClick={() => setShowAdd((v) => !v)}>
+            {showAdd ? 'Cancel' : '+ Add Channel'}
+          </button>
+        </div>
       </div>
 
       {err && <div className="err-banner">{err}</div>}
+      {okMsg && <div className="ok-banner">{okMsg}</div>}
 
       {showAdd && (
         <form onSubmit={create} className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

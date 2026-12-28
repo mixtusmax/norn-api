@@ -25,6 +25,22 @@ export function LogsPage() {
             value={modelFilter}
             onChange={(e) => { setModelFilter(e.target.value); load(e.target.value); }}
           />
+          <a
+            className="btn"
+            style={{ textDecoration: 'none' }}
+            href={`/api/v1/logs/export?format=csv&model=${encodeURIComponent(modelFilter)}`}
+            download="norn-usage-logs.csv"
+          >
+            Export CSV
+          </a>
+          <a
+            className="btn"
+            style={{ textDecoration: 'none' }}
+            href={`/api/v1/logs/export?format=json&model=${encodeURIComponent(modelFilter)}`}
+            download="norn-usage-logs.json"
+          >
+            Export JSON
+          </a>
           <button className="btn" onClick={() => load()}>Refresh</button>
         </div>
       </div>

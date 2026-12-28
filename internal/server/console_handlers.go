@@ -57,19 +57,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	items, err := s.store.ListModels(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list models")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
-}
-
 // ── Channels ─────────────────────────────────────────────────────────────────
 
 type channelPayload struct {
@@ -230,52 +217,11 @@ func (s *Server) handleChannelProbe(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusNotFound, "channel not found")
 		return
 	}
-	rawKey, err := s.box.Decrypt(ch.EncryptedKey)
+	updated, _, err := s.probeSingleChannel(r.Context(), ch)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to decrypt channel key")
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	probeURL := strings.TrimRight(ch.BaseURL, "/") + "/v1/models"
-	if strings.HasSuffix(strings.TrimRight(ch.BaseURL, "/"), "/v1") {
-		probeURL = strings.TrimRight(ch.BaseURL, "/") + "/models"
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid probe URL")
-		return
-	}
-	switch ch.Protocol {
-	case domain.ProtocolAnthropic:
-		req.Header.Set("x-api-key", rawKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-	case domain.ProtocolGemini:
-		req.Header.Set("x-goog-api-key", rawKey)
-	default:
-		req.Header.Set("Authorization", "Bearer "+rawKey)
-	}
-
-	start := time.Now()
-	resp, err := s.probeHTTP.Do(req)
-	latencyMs := int(time.Since(start).Milliseconds())
-	if latencyMs < 1 {
-		latencyMs = 1
-	}
-
-	if err != nil {
-		cd := time.Now().UTC().Add(router.CooldownDuration(ch.FailStreak + 1))
-		_ = s.store.UpdateChannelHealth(r.Context(), ch.ID, domain.ChannelDegraded, "Unreachable", latencyMs, ch.FailStreak+1, &cd)
-	} else {
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
-			_ = s.store.UpdateChannelHealth(r.Context(), ch.ID, domain.ChannelHealthy, "Healthy", latencyMs, 0, nil)
-		} else {
-			cd := time.Now().UTC().Add(router.CooldownDuration(ch.FailStreak + 1))
-			_ = s.store.UpdateChannelHealth(r.Context(), ch.ID, domain.ChannelDegraded, fmt.Sprintf("HTTP %d", resp.StatusCode), latencyMs, ch.FailStreak+1, &cd)
-		}
-	}
-
-	updated, _ := s.store.GetChannel(r.Context(), ch.ID)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -557,10 +503,35 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, ws)
 	case http.MethodPut:
-		var ws domain.WorkspaceSettings
-		if err := json.NewDecoder(r.Body).Decode(&ws); err != nil {
+		var payload struct {
+			domain.WorkspaceSettings
+			AlertWebhookSecret string `json:"alert_webhook_secret"`
+			ClearAlertSecret   bool   `json:"clear_alert_secret"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid settings JSON")
 			return
+		}
+		ws := payload.WorkspaceSettings
+		if u := strings.TrimSpace(ws.AlertWebhookURL); u != "" {
+			if _, err := security.ValidateUpstreamURL(u, s.cfg.AllowPrivateUpstreams); err != nil {
+				writeError(w, http.StatusBadRequest, "alert_webhook_url rejected: "+err.Error())
+				return
+			}
+			ws.AlertWebhookURL = u
+		}
+		cur, _ := s.store.GetSettings(r.Context())
+		if payload.ClearAlertSecret {
+			ws.AlertWebhookSecretEnc = ""
+		} else if sec := strings.TrimSpace(payload.AlertWebhookSecret); sec != "" {
+			enc, err := s.box.Encrypt(sec)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to encrypt alert webhook secret")
+				return
+			}
+			ws.AlertWebhookSecretEnc = enc
+		} else {
+			ws.AlertWebhookSecretEnc = cur.AlertWebhookSecretEnc
 		}
 		updated, err := s.store.UpdateSettings(r.Context(), ws)
 		if err != nil {
@@ -568,7 +539,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordAudit(r.Context(), actor, "system", "settings_updated",
-			fmt.Sprintf("Updated workspace/pipeline settings (alias_rewrite=%t, pii_redaction=%t)", updated.ModelAliasRewrite, updated.ZeroLogPIIRedaction),
+			fmt.Sprintf("Updated workspace/ops settings (probe=%ds, webhook_set=%t)", updated.HealthProbeIntervalSec, updated.AlertWebhookURL != ""),
 			clientIP(r))
 		writeJSON(w, http.StatusOK, updated)
 	default:

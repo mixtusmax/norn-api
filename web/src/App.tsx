@@ -81,7 +81,12 @@ export function App() {
       case 'keys':
         return <KeysPage />;
       case 'models':
-        return <ModelsPage onTryModel={(id) => { setPgModel(id); setScreen('playground'); }} />;
+        return (
+          <ModelsPage
+            isAdmin={user?.role === 'root_admin' || user?.role === 'admin'}
+            onTryModel={(id) => { setPgModel(id); setScreen('playground'); }}
+          />
+        );
       case 'logs':
         return <LogsPage />;
       case 'playground':

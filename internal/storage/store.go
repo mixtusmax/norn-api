@@ -70,15 +70,20 @@ type Store interface {
 	ReserveKeyQuota(ctx context.Context, keyID string, reserveMicros int64) error
 	SettleKeyQuota(ctx context.Context, keyID string, userID string, reservedMicros int64, actualMicros int64) error
 
-	// Models, Usage Logs & Settings (US5)
+	// Models, Usage Logs & Settings (US5 + Feature 004)
 	ListModels(ctx context.Context) ([]domain.ModelPricing, error)
 	GetModel(ctx context.Context, id string) (domain.ModelPricing, error)
+	CreateModel(ctx context.Context, m domain.ModelPricing) (domain.ModelPricing, error)
+	UpdateModel(ctx context.Context, m domain.ModelPricing) (domain.ModelPricing, error)
+	DeleteModel(ctx context.Context, id string) error
 	AppendUsageLog(ctx context.Context, entry domain.UsageLog) error
 	ListUsageLogs(ctx context.Context, userID string, includeAll bool, modelFilter string, limit int) ([]domain.UsageLog, error)
 	GetOverviewStats(ctx context.Context, since time.Time) (OverviewStats, error)
 	GetAnalytics(ctx context.Context, userID string, includeAll bool, window string) (domain.AnalyticsReport, error)
 	GetSettings(ctx context.Context) (domain.WorkspaceSettings, error)
 	UpdateSettings(ctx context.Context, s domain.WorkspaceSettings) (domain.WorkspaceSettings, error)
+	AppendAlertDelivery(ctx context.Context, d domain.AlertDelivery) error
+	ListAlertDeliveries(ctx context.Context, limit int) ([]domain.AlertDelivery, error)
 }
 
 type OverviewStats struct {

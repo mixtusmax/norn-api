@@ -178,6 +178,10 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 
 	// Settle using detached background context so abrupt client disconnect still releases quota reservation & logs usage
 	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	s.metrics.RecordGatewayRequest(string(proto), res.StatusCode, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, res.Usage.OutputTokens, costMicros)
+	if costMicros > 0 {
+		s.maybeTriggerLowBalanceAlert(keyRec.UserID, ws)
+	}
 	errSummary := res.ErrorSummary
 	if ws.ZeroLogPIIRedaction && errSummary != "" {
 		errSummary = security.RedactPII(errSummary)
@@ -294,6 +298,10 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 	pricing, _ := s.store.GetModel(context.Background(), req.Model)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
 	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	s.metrics.RecordGatewayRequest("openai_embeddings", res.StatusCode, res.Usage.InputTokens, 0, 0, 0, costMicros)
+	if costMicros > 0 {
+		s.maybeTriggerLowBalanceAlert(keyRec.UserID, ws)
+	}
 	errSummary := res.ErrorSummary
 	if ws.ZeroLogPIIRedaction && errSummary != "" {
 		errSummary = security.RedactPII(errSummary)

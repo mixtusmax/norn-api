@@ -45,7 +45,15 @@ export function WalletPage() {
           <h1 className="page-title">Wallet & Billing</h1>
           <p className="page-desc">Prepaid micro-dollar balance, single-use voucher redemption, and immutable credit ledger.</p>
         </div>
-        <button className="btn" onClick={load}>Refresh Ledger</button>
+        <div className="head-actions">
+          <a className="btn" style={{ textDecoration: 'none' }} href="/api/v1/wallet/export?format=csv" download="norn-wallet-ledger.csv">
+            Export CSV
+          </a>
+          <a className="btn" style={{ textDecoration: 'none' }} href="/api/v1/wallet/export?format=json" download="norn-wallet-ledger.json">
+            Export JSON
+          </a>
+          <button className="btn" onClick={load}>Refresh Ledger</button>
+        </div>
       </div>
 
       {err && <div className="err-banner">{err}</div>}

@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/config"
+	"github.com/mixtusmax/norn-api/internal/observability"
 	"github.com/mixtusmax/norn-api/internal/security"
 	"github.com/mixtusmax/norn-api/internal/storage"
 )
@@ -18,14 +20,17 @@ const sessionCookieName = "norn_session"
 
 // Server wires Norn API's multi-protocol gateway, authenticated console API, and SPA host.
 type Server struct {
-	cfg           config.Config
-	store         storage.Store
-	box           *security.SecretBox
-	limiter       *security.GCRALimiter
-	upstreamHTTP  *http.Client
-	probeHTTP     *http.Client
-	startedAt     time.Time
-	mux           *http.ServeMux
+	cfg          config.Config
+	store        storage.Store
+	box          *security.SecretBox
+	limiter      *security.GCRALimiter
+	metrics      *observability.Metrics
+	upstreamHTTP *http.Client
+	probeHTTP    *http.Client
+	startedAt    time.Time
+	lowBalMu     sync.Mutex
+	lowBalSent   map[string]time.Time
+	mux          *http.ServeMux
 }
 
 // New constructs a hardened HTTP Server ready to serve gateway & console traffic.
@@ -34,14 +39,17 @@ func New(cfg config.Config, store storage.Store) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	s := &Server{
 		cfg:          cfg,
 		store:        store,
 		box:          box,
 		limiter:      security.NewGCRALimiter(),
+		metrics:      observability.NewMetrics(now),
 		upstreamHTTP: security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 0), // streaming uses request context
 		probeHTTP:    security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 10*time.Second),
-		startedAt:    time.Now().UTC(),
+		startedAt:    now,
+		lowBalSent:   make(map[string]time.Time),
 		mux:          http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -72,8 +80,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
-	// Public Health
+	// Public Health & Authenticated Prometheus Telemetry
 	s.mux.HandleFunc("/healthz", s.handleHealth)
+	s.mux.HandleFunc("/metrics", s.handleMetrics)
 
 	// Multi-Protocol AI Gateway
 	s.mux.HandleFunc("/v1/models", s.handleGatewayModels)
@@ -93,20 +102,24 @@ func (s *Server) registerRoutes() {
 	// Authenticated Console Management API
 	s.mux.HandleFunc("/api/v1/overview", s.requireAuth(s.handleOverview))
 	s.mux.HandleFunc("/api/v1/analytics", s.requireAuth(s.handleAnalytics))
-	s.mux.HandleFunc("/api/v1/models", s.requireAuth(s.handleModels))
+	s.mux.HandleFunc("/api/v1/models", s.requireAuth(s.handleModelsF004))
+	s.mux.HandleFunc("/api/v1/models/", s.requireAdmin(s.handleModelByID))
 	s.mux.HandleFunc("/api/v1/channels", s.requireAdmin(s.handleChannels))
+	s.mux.HandleFunc("/api/v1/channels/probe-all", s.requireAdmin(s.handleProbeAllChannels))
 	s.mux.HandleFunc("/api/v1/channels/", s.requireAdmin(s.handleChannelByID))
 	s.mux.HandleFunc("/api/v1/keys", s.requireAuth(s.handleAPIKeys))
 	s.mux.HandleFunc("/api/v1/keys/", s.requireAuth(s.handleAPIKeyByID))
 	s.mux.HandleFunc("/api/v1/logs", s.requireAuth(s.handleLogs))
+	s.mux.HandleFunc("/api/v1/logs/export", s.requireAuth(s.handleLogsExport))
 	s.mux.HandleFunc("/api/v1/playground/invoke", s.requireAuth(s.handlePlaygroundInvoke))
 	s.mux.HandleFunc("/api/v1/settings", s.requireAdmin(s.handleSettings))
 
-	// Feature 002: Users, Wallet, Vouchers, Security/TOTP & System Telemetry
+	// Feature 002 & 004: Users, Wallet, Vouchers, Security/TOTP, Alerts & System Telemetry
 	s.mux.HandleFunc("/api/v1/users", s.requireAdmin(s.handleUsers))
 	s.mux.HandleFunc("/api/v1/users/", s.requireAdmin(s.handleUserByID))
 	s.mux.HandleFunc("/api/v1/wallet", s.requireAuth(s.handleWallet))
 	s.mux.HandleFunc("/api/v1/wallet/redeem", s.requireAuth(s.handleWalletRedeem))
+	s.mux.HandleFunc("/api/v1/wallet/export", s.requireAuth(s.handleWalletExport))
 	s.mux.HandleFunc("/api/v1/vouchers", s.requireAdmin(s.handleVouchers))
 	s.mux.HandleFunc("/api/v1/vouchers/", s.requireAdmin(s.handleVoucherByCode))
 	s.mux.HandleFunc("/api/v1/security", s.requireAuth(s.handleSecurityOverview))
@@ -114,6 +127,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/security/totp/verify", s.requireAuth(s.handleTOTPVerify))
 	s.mux.HandleFunc("/api/v1/security/totp/disable", s.requireAuth(s.handleTOTPDisable))
 	s.mux.HandleFunc("/api/v1/security/sessions/", s.requireAuth(s.handleSecuritySessionByID))
+	s.mux.HandleFunc("/api/v1/alerts/test", s.requireAdmin(s.handleAlertsTest))
+	s.mux.HandleFunc("/api/v1/alerts/history", s.requireAdmin(s.handleAlertsHistory))
 	s.mux.HandleFunc("/api/v1/system", s.requireAdmin(s.handleSystem))
 
 	// SPA Static Frontend

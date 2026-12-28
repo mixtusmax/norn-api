@@ -33,6 +33,10 @@ func main() {
 		log.Fatalf("init server: %v", err)
 	}
 
+	proberCtx, proberCancel := context.WithCancel(context.Background())
+	defer proberCancel()
+	handler.StartBackgroundProber(proberCtx)
+
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,

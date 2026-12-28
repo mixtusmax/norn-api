@@ -25,6 +25,7 @@ type Config struct {
 	StickyWindowSec        int
 	MaxBodyBytes           int64
 	WebDir                 string
+	MetricsToken           string
 }
 
 // Load reads environment variables, applies safe defaults, and ensures a master key is available.
@@ -41,6 +42,7 @@ func Load() (Config, error) {
 		StickyWindowSec: envInt("NORN_STICKY_WINDOW_SEC", 900),
 		MaxBodyBytes:    envInt64("NORN_MAX_BODY_BYTES", 10<<20), // 10 MiB
 		WebDir:          envString("NORN_WEB_DIR", "./web/dist"),
+		MetricsToken:    strings.TrimSpace(os.Getenv("NORN_METRICS_TOKEN")),
 	}
 
 	if rawCIDRs := strings.TrimSpace(os.Getenv("NORN_ALLOW_PRIVATE_UPSTREAMS")); rawCIDRs != "" {

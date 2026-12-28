@@ -84,6 +84,20 @@ export interface WorkspaceSettings {
   strip_reasoning_legacy: boolean;
   zero_log_pii_redaction: boolean;
   model_aliases: Record<string, string>;
+  health_probe_interval_sec: number;
+  alert_webhook_url: string;
+  alert_webhook_secret_set: boolean;
+  alert_low_balance_usd: number;
+}
+
+export interface AlertDeliveryItem {
+  id: string;
+  created_at: string;
+  event: string;
+  target_url: string;
+  status_code: number;
+  success: boolean;
+  summary: string;
 }
 
 export interface WalletTransaction {
@@ -242,8 +256,15 @@ export const api = {
     req<AnalyticsReport>(`/api/v1/analytics?range=${range}`),
 
   models: () => req<{ items: ModelPricing[] }>('/api/v1/models'),
+  createModel: (payload: Omit<ModelPricing, 'id'> & { id: string }) =>
+    req<ModelPricing>('/api/v1/models', { method: 'POST', body: JSON.stringify(payload) }),
+  updateModel: (id: string, payload: Omit<ModelPricing, 'id'>) =>
+    req<ModelPricing>(`/api/v1/models/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteModel: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   channels: () => req<{ items: Channel[] }>('/api/v1/channels'),
+  probeAllChannels: () => req<{ probed: number; items: Channel[] }>('/api/v1/channels/probe-all', { method: 'POST' }),
   createChannel: (payload: {
     name: string;
     provider: string;
@@ -290,7 +311,15 @@ export const api = {
     }>('/api/v1/playground/invoke', { method: 'POST', body: JSON.stringify({ ...payload, stream: false }) }),
 
   settings: () => req<WorkspaceSettings>('/api/v1/settings'),
-  saveSettings: (s: WorkspaceSettings) => req<WorkspaceSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  saveSettings: (s: WorkspaceSettings & { alert_webhook_secret?: string; clear_alert_secret?: boolean }) =>
+    req<WorkspaceSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  testAlert: () => req<AlertDeliveryItem>('/api/v1/alerts/test', { method: 'POST' }),
+  alertHistory: () => req<{ items: AlertDeliveryItem[] }>('/api/v1/alerts/history'),
+  metricsText: async (): Promise<string> => {
+    const res = await fetch('/metrics', { credentials: 'include' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.text();
+  },
 
   // Feature 002: Users, Wallet, Vouchers, Security/TOTP & System
   users: () => req<{ items: UserProfile[] }>('/api/v1/users'),

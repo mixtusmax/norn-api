@@ -250,6 +250,16 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 			ip_addr TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON security_audit_logs (created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS alert_deliveries (
+			id TEXT PRIMARY KEY,
+			created_at TEXT NOT NULL,
+			event TEXT NOT NULL,
+			target_url TEXT NOT NULL,
+			status_code INTEGER NOT NULL DEFAULT 0,
+			success INTEGER NOT NULL DEFAULT 0,
+			summary TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_alert_deliveries_created ON alert_deliveries (created_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -269,6 +279,10 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 		`ALTER TABLE workspace_settings ADD COLUMN strip_reasoning_legacy INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE workspace_settings ADD COLUMN zero_log_pii_redaction INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE workspace_settings ADD COLUMN model_aliases_json TEXT NOT NULL DEFAULT '{"claude-3-5-sonnet":"claude-sonnet-4-6","gpt-4o":"gpt-5.2-codex"}'`,
+		`ALTER TABLE workspace_settings ADD COLUMN health_probe_interval_sec INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN alert_webhook_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workspace_settings ADD COLUMN alert_webhook_secret_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workspace_settings ADD COLUMN alert_low_balance_usd REAL NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alterCols {
 		_, _ = s.db.ExecContext(ctx, stmt) // ignore duplicate-column errors on already-migrated DBs
@@ -956,10 +970,12 @@ func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, e
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT site_name, public_origin, retry_budget, sticky_window_sec, enable_failover, preserve_cache_breakpoints,
-		       model_alias_rewrite, strict_tool_schema, strip_reasoning_legacy, zero_log_pii_redaction, model_aliases_json, updated_at
+		       model_alias_rewrite, strict_tool_schema, strip_reasoning_legacy, zero_log_pii_redaction, model_aliases_json,
+		       health_probe_interval_sec, alert_webhook_url, alert_webhook_secret_enc, alert_low_balance_usd, updated_at
 		FROM workspace_settings WHERE id = 1`).
 		Scan(&ws.SiteName, &ws.PublicOrigin, &ws.RetryBudget, &ws.StickyWindowSec, &failInt, &cachInt,
-			&aliasInt, &strictInt, &stripInt, &piiInt, &aliasesJSON, &uAt)
+			&aliasInt, &strictInt, &stripInt, &piiInt, &aliasesJSON,
+			&ws.HealthProbeIntervalSec, &ws.AlertWebhookURL, &ws.AlertWebhookSecretEnc, &ws.AlertLowBalanceUSD, &uAt)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err
 	}
@@ -969,6 +985,7 @@ func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, e
 	ws.StrictToolSchema = strictInt != 0
 	ws.StripReasoningLegacy = stripInt != 0
 	ws.ZeroLogPIIRedaction = piiInt != 0
+	ws.AlertWebhookSecretSet = ws.AlertWebhookSecretEnc != ""
 	ws.ModelAliases = make(map[string]string)
 	_ = json.Unmarshal([]byte(aliasesJSON), &ws.ModelAliases)
 	ws.UpdatedAt, _ = time.Parse(time.RFC3339Nano, uAt)
@@ -984,6 +1001,18 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 	}
 	if ws.StickyWindowSec < 0 {
 		ws.StickyWindowSec = 0
+	}
+	if ws.HealthProbeIntervalSec < 0 {
+		ws.HealthProbeIntervalSec = 0
+	}
+	if ws.HealthProbeIntervalSec > 0 && ws.HealthProbeIntervalSec < 15 {
+		ws.HealthProbeIntervalSec = 15
+	}
+	if ws.HealthProbeIntervalSec > 86400 {
+		ws.HealthProbeIntervalSec = 86400
+	}
+	if ws.AlertLowBalanceUSD < 0 {
+		ws.AlertLowBalanceUSD = 0
 	}
 	if ws.ModelAliases == nil {
 		ws.ModelAliases = map[string]string{}
@@ -1001,13 +1030,15 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 		SET site_name = ?, public_origin = ?, retry_budget = ?, sticky_window_sec = ?,
 		    enable_failover = ?, preserve_cache_breakpoints = ?,
 		    model_alias_rewrite = ?, strict_tool_schema = ?, strip_reasoning_legacy = ?, zero_log_pii_redaction = ?,
-		    model_aliases_json = ?, updated_at = ?
+		    model_aliases_json = ?, health_probe_interval_sec = ?, alert_webhook_url = ?,
+		    alert_webhook_secret_enc = ?, alert_low_balance_usd = ?, updated_at = ?
 		WHERE id = 1`),
 		strings.TrimSpace(ws.SiteName), strings.TrimRight(strings.TrimSpace(ws.PublicOrigin), "/"),
 		ws.RetryBudget, ws.StickyWindowSec,
 		b2i(ws.EnableFailover), b2i(ws.PreserveCacheBreakpoints),
 		b2i(ws.ModelAliasRewrite), b2i(ws.StrictToolSchema), b2i(ws.StripReasoningLegacy), b2i(ws.ZeroLogPIIRedaction),
-		string(aliasesJSON), now.Format(time.RFC3339Nano),
+		string(aliasesJSON), ws.HealthProbeIntervalSec, strings.TrimSpace(ws.AlertWebhookURL),
+		ws.AlertWebhookSecretEnc, ws.AlertLowBalanceUSD, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err

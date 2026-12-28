@@ -173,7 +173,22 @@ type WorkspaceSettings struct {
 	StripReasoningLegacy     bool              `json:"strip_reasoning_legacy"`
 	ZeroLogPIIRedaction      bool              `json:"zero_log_pii_redaction"`
 	ModelAliases             map[string]string `json:"model_aliases"`
+	HealthProbeIntervalSec   int               `json:"health_probe_interval_sec"`
+	AlertWebhookURL          string            `json:"alert_webhook_url"`
+	AlertWebhookSecretEnc    string            `json:"-"`
+	AlertWebhookSecretSet    bool              `json:"alert_webhook_secret_set"`
+	AlertLowBalanceUSD       float64           `json:"alert_low_balance_usd"`
 	UpdatedAt                time.Time         `json:"updated_at"`
+}
+
+type AlertDelivery struct {
+	ID         string    `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	Event      string    `json:"event"`
+	TargetURL  string    `json:"target_url"`
+	StatusCode int       `json:"status_code"`
+	Success    bool      `json:"success"`
+	Summary    string    `json:"summary"`
 }
 
 type WalletTransaction struct {
