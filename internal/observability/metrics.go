@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mixtusmax/norn-api/internal/version"
 )
 
 // Metrics maintains thread-safe Prometheus counters for Norn API with zero external dependencies.
@@ -104,8 +106,8 @@ func (m *Metrics) RenderPrometheus(dialect string, ch ChannelSnapshot) string {
 
 	sb.WriteString("# HELP norn_build_info Build and storage dialect metadata.\n")
 	sb.WriteString("# TYPE norn_build_info gauge\n")
-	fmt.Fprintf(&sb, "norn_build_info{version=\"1.0.0-cleanroom\",go_version=\"%s\",dialect=\"%s\"} 1\n",
-		escLabel(runtime.Version()), escLabel(dialect))
+	fmt.Fprintf(&sb, "norn_build_info{version=\"%s\",go_version=\"%s\",dialect=\"%s\"} 1\n",
+		escLabel(version.Version), escLabel(runtime.Version()), escLabel(dialect))
 
 	sb.WriteString("# HELP norn_channels_total Upstream channels grouped by health state.\n")
 	sb.WriteString("# TYPE norn_channels_total gauge\n")

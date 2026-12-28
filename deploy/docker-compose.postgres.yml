@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: norn-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-norn}"
+      POSTGRES_USER: "${POSTGRES_USER:-norn}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - norn_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-norn} -d ${POSTGRES_DB:-norn}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  norn-api:
+    image: ghcr.io/mixtusmax/norn-api:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: norn-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${NORN_PORT:-3080}:3080"
+    environment:
+      NORN_ADDR: ":3080"
+      NORN_ENV: "production"
+      NORN_PUBLIC_ORIGIN: "${NORN_PUBLIC_ORIGIN:-http://localhost:3080}"
+      NORN_SITE_NAME: "${NORN_SITE_NAME:-Norn API}"
+      NORN_MASTER_KEY: "${NORN_MASTER_KEY:?Set a 32+ byte random NORN_MASTER_KEY in .env}"
+      NORN_DATABASE_URL: "postgres://${POSTGRES_USER:-norn}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-norn}?sslmode=disable"
+      NORN_METRICS_TOKEN: "${NORN_METRICS_TOKEN:-}"
+      NORN_ALLOW_PRIVATE_UPSTREAMS: "${NORN_ALLOW_PRIVATE_UPSTREAMS:-}"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  norn_pg_data:

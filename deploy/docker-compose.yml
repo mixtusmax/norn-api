@@ -1,18 +1,22 @@
 services:
   norn-api:
+    image: ghcr.io/mixtusmax/norn-api:latest
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     container_name: norn-api
     restart: unless-stopped
     ports:
-      - "3080:3080"
+      - "${NORN_PORT:-3080}:3080"
     environment:
       NORN_ADDR: ":3080"
       NORN_ENV: "production"
       NORN_PUBLIC_ORIGIN: "${NORN_PUBLIC_ORIGIN:-http://localhost:3080}"
-      NORN_MASTER_KEY: "${NORN_MASTER_KEY:-replace-with-32-byte-random-secret-key}"
+      NORN_SITE_NAME: "${NORN_SITE_NAME:-Norn API}"
+      NORN_MASTER_KEY: "${NORN_MASTER_KEY:?Set a 32+ byte random NORN_MASTER_KEY in .env}"
       NORN_DATA_FILE: "/data/norn.db"
+      NORN_METRICS_TOKEN: "${NORN_METRICS_TOKEN:-}"
+      NORN_ALLOW_PRIVATE_UPSTREAMS: "${NORN_ALLOW_PRIVATE_UPSTREAMS:-}"
     volumes:
       - norn_data:/data
     healthcheck:

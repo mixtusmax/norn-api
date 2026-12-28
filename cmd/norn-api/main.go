@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -12,9 +13,15 @@ import (
 	"github.com/mixtusmax/norn-api/internal/config"
 	"github.com/mixtusmax/norn-api/internal/server"
 	"github.com/mixtusmax/norn-api/internal/storage"
+	"github.com/mixtusmax/norn-api/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
+		fmt.Printf("norn-api %s (commit=%s built=%s)\n", version.Version, version.Commit, version.BuildDate)
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("load config: %v", err)
@@ -46,7 +53,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("norn-api listening on %s (dialect=%s, origin=%s)", cfg.Addr, store.Dialect(), cfg.PublicOrigin)
+		log.Printf("norn-api %s listening on %s (dialect=%s, origin=%s)", version.Version, cfg.Addr, store.Dialect(), cfg.PublicOrigin)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}

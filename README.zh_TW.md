@@ -68,10 +68,9 @@
 | --- | --- |
 | OpenAI Chat / Responses | `POST /v1/chat/completions`, `POST /v1/responses` |
 | Anthropic Messages | `POST /v1/messages` |
-| Google Gemini | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
-| Realtime / WebSocket | `GET /v1/realtime`, `GET /v1/responses` (WebSocket 升級) |
-| 多模態與語音 | `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, `/v1/audio/transcriptions` |
-| 嵌入與重排 | `POST /v1/embeddings`, `POST /v1/rerank` |
+| Google Gemini Native | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
+| Embeddings | `POST /v1/embeddings` |
+| 健康檢查與監控 | `GET /healthz`, `GET /metrics` (Prometheus 0.0.4) |
 
 ---
 
@@ -79,12 +78,18 @@
 
 ## 🚀 快速開始
 
-> Norn API 目前正處於初期架構與核心開發階段，完整部署設定與容器映像將隨首個正式版本提供。
-
 ```bash
-git clone https://github.com/mixtusmax/norn-api.git
-cd norn-api
+docker run -d \
+  --name norn-api \
+  -p 3080:3080 \
+  -e NORN_ENV=production \
+  -e NORN_PUBLIC_ORIGIN=http://localhost:3080 \
+  -e NORN_MASTER_KEY="$(openssl rand -hex 32)" \
+  -v norn_data:/data \
+  ghcr.io/mixtusmax/norn-api:latest
 ```
+
+完整環境變數、PostgreSQL 17 編排與預編譯二進位檔請參考 [English README](./README.md) 與 [GitHub Releases](https://github.com/mixtusmax/norn-api/releases)。
 
 ---
 

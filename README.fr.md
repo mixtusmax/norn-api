@@ -68,10 +68,9 @@
 | --- | --- |
 | OpenAI Chat / Responses | `POST /v1/chat/completions`, `POST /v1/responses` |
 | Anthropic Messages | `POST /v1/messages` |
-| Google Gemini | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
-| Realtime / WebSocket | `GET /v1/realtime`, `GET /v1/responses` (WebSocket) |
-| Images & Audio | `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, `/v1/audio/transcriptions` |
-| Embeddings & Rerank | `POST /v1/embeddings`, `POST /v1/rerank` |
+| Google Gemini Native | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
+| Embeddings | `POST /v1/embeddings` |
+| Santé & Métriques | `GET /healthz`, `GET /metrics` (Prometheus 0.0.4) |
 
 ---
 
@@ -79,12 +78,18 @@
 
 ## 🚀 Démarrage rapide
 
-> Norn API est actuellement en phase active de développement initial. Les configurations Docker et images seront publiées dès la première version.
-
 ```bash
-git clone https://github.com/mixtusmax/norn-api.git
-cd norn-api
+docker run -d \
+  --name norn-api \
+  -p 3080:3080 \
+  -e NORN_ENV=production \
+  -e NORN_PUBLIC_ORIGIN=http://localhost:3080 \
+  -e NORN_MASTER_KEY="$(openssl rand -hex 32)" \
+  -v norn_data:/data \
+  ghcr.io/mixtusmax/norn-api:latest
 ```
+
+Consultez le [README anglais](./README.md) et les [GitHub Releases](https://github.com/mixtusmax/norn-api/releases) pour Docker Compose (SQLite / PostgreSQL 17), les binaires statiques et la référence complète des variables d'environnement.
 
 ---
 

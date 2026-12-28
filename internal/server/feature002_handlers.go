@@ -14,6 +14,7 @@ import (
 	"github.com/mixtusmax/norn-api/internal/domain"
 	"github.com/mixtusmax/norn-api/internal/security"
 	"github.com/mixtusmax/norn-api/internal/storage"
+	"github.com/mixtusmax/norn-api/internal/version"
 )
 
 func (s *Server) recordAudit(ctx context.Context, actor domain.User, category, action, detail, ip string) {
@@ -612,7 +613,8 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         "1.0.0-cleanroom",
+		"version":         version.Version,
+		"commit":          version.Commit,
 		"go_version":      runtime.Version(),
 		"goroutines":      runtime.NumGoroutine(),
 		"alloc_mb":        allocMB,

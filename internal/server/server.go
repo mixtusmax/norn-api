@@ -14,6 +14,7 @@ import (
 	"github.com/mixtusmax/norn-api/internal/observability"
 	"github.com/mixtusmax/norn-api/internal/security"
 	"github.com/mixtusmax/norn-api/internal/storage"
+	"github.com/mixtusmax/norn-api/internal/version"
 )
 
 const sessionCookieName = "norn_session"
@@ -155,7 +156,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "ok",
 		"service":        "norn-api",
-		"version":        "1.0.0-cleanroom",
+		"version":        version.Version,
+		"commit":         version.Commit,
 		"db":             dbStatus,
 		"dialect":        s.store.Dialect(),
 		"uptime_seconds": int(time.Since(s.startedAt).Seconds()),
