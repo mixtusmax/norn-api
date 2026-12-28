@@ -243,9 +243,22 @@ func (s *Server) probeSingleChannel(ctx context.Context, ch domain.Channel) (dom
 		return ch, false, err
 	}
 
-	probeURL := strings.TrimRight(ch.BaseURL, "/") + "/v1/models"
-	if strings.HasSuffix(strings.TrimRight(ch.BaseURL, "/"), "/v1") {
-		probeURL = strings.TrimRight(ch.BaseURL, "/") + "/models"
+	base := strings.TrimRight(strings.TrimSpace(ch.BaseURL), "/")
+	lb := strings.ToLower(base)
+	var probeURL string
+	switch ch.Protocol {
+	case domain.ProtocolGemini:
+		if strings.HasSuffix(lb, "/v1beta") {
+			probeURL = base + "/models"
+		} else {
+			probeURL = base + "/v1beta/models"
+		}
+	default:
+		if strings.HasSuffix(lb, "/v1") || strings.HasSuffix(lb, "/v2") || strings.HasSuffix(lb, "/v3") || strings.HasSuffix(lb, "/v4") || strings.HasSuffix(lb, "/openai") || strings.HasSuffix(lb, "/openapi") {
+			probeURL = base + "/models"
+		} else {
+			probeURL = base + "/v1/models"
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
@@ -259,6 +272,9 @@ func (s *Server) probeSingleChannel(ctx context.Context, ch domain.Channel) (dom
 		req.Header.Set("x-goog-api-key", rawKey)
 	default:
 		req.Header.Set("Authorization", "Bearer "+rawKey)
+		if strings.EqualFold(ch.Provider, "azure") || strings.Contains(lb, ".openai.azure.com") {
+			req.Header.Set("api-key", rawKey)
+		}
 	}
 
 	prevStatus := ch.Status

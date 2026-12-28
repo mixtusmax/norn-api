@@ -132,7 +132,7 @@ func ForwardPtr(
 		if req.Stream {
 			upReq.Header.Set("Accept", "text/event-stream")
 		}
-		applyUpstreamAuth(upReq, ch.Protocol, upstreamKey)
+		applyUpstreamAuth(upReq, ch, upstreamKey)
 
 		releaseLoad := loadTracker.Acquire(ch.ID)
 		attemptStart := time.Now()
@@ -342,16 +342,36 @@ func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Re
 	}
 }
 
+func hasVersionSuffix(base string) bool {
+	lb := strings.ToLower(base)
+	for _, sfx := range []string{"/v1", "/v2", "/v3", "/v4", "/v1beta", "/v1beta1", "/openai", "/openapi"} {
+		if strings.HasSuffix(lb, sfx) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildUpstreamURL(ch domain.Channel, model string, stream bool) string {
-	base := strings.TrimRight(ch.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(ch.BaseURL), "/")
+	if strings.HasSuffix(base, "#") {
+		return strings.TrimSuffix(base, "#")
+	}
+	lb := strings.ToLower(base)
 	switch ch.Protocol {
 	case domain.ProtocolAnthropic:
-		if strings.HasSuffix(base, "/v1") {
+		if strings.HasSuffix(lb, "/messages") {
+			return base
+		}
+		if hasVersionSuffix(base) {
 			return base + "/messages"
 		}
 		return base + "/v1/messages"
 	case domain.ProtocolOpenAIResponses:
-		if strings.HasSuffix(base, "/v1") {
+		if strings.HasSuffix(lb, "/responses") {
+			return base
+		}
+		if hasVersionSuffix(base) {
 			return base + "/responses"
 		}
 		return base + "/v1/responses"
@@ -360,17 +380,24 @@ func buildUpstreamURL(ch domain.Channel, model string, stream bool) string {
 		if stream {
 			action = "streamGenerateContent?alt=sse"
 		}
+		if strings.HasSuffix(lb, "/v1beta") {
+			return fmt.Sprintf("%s/models/%s:%s", base, model, action)
+		}
 		return fmt.Sprintf("%s/v1beta/models/%s:%s", base, model, action)
 	default:
-		if strings.HasSuffix(base, "/v1") {
+		if strings.HasSuffix(lb, "/chat/completions") {
+			return base
+		}
+		prov := strings.ToLower(strings.TrimSpace(ch.Provider))
+		if hasVersionSuffix(base) || prov == "perplexity" || prov == "github_models" || strings.Contains(lb, "models.inference.ai.azure.com") {
 			return base + "/chat/completions"
 		}
 		return base + "/v1/chat/completions"
 	}
 }
 
-func applyUpstreamAuth(req *http.Request, proto domain.Protocol, apiKey string) {
-	switch proto {
+func applyUpstreamAuth(req *http.Request, ch domain.Channel, apiKey string) {
+	switch ch.Protocol {
 	case domain.ProtocolAnthropic:
 		req.Header.Set("x-api-key", apiKey)
 		req.Header.Set("anthropic-version", "2023-06-01")
@@ -378,6 +405,9 @@ func applyUpstreamAuth(req *http.Request, proto domain.Protocol, apiKey string) 
 		req.Header.Set("x-goog-api-key", apiKey)
 	default:
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+		if strings.EqualFold(ch.Provider, "azure") || strings.Contains(strings.ToLower(ch.BaseURL), ".openai.azure.com") {
+			req.Header.Set("api-key", apiKey)
+		}
 	}
 }
 

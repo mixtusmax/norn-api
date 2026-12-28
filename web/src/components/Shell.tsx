@@ -38,7 +38,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavEntry[] }> = [
     label: 'Build',
     items: [
       { id: 'playground', label: 'Playground' },
-      { id: 'models', label: 'Models & Pricing' },
+      { id: 'models', label: 'Model Plaza' },
       { id: 'keys', label: 'API Keys' },
     ],
   },
@@ -52,7 +52,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavEntry[] }> = [
   {
     label: 'Infrastructure',
     items: [
-      { id: 'channels', label: 'Channels & Routing', adminOnly: true },
+      { id: 'channels', label: 'All Channels', adminOnly: true },
       { id: 'users', label: 'Users & Groups', adminOnly: true },
       { id: 'security', label: 'Account Security' },
       { id: 'system', label: 'System & Protocols', adminOnly: true },

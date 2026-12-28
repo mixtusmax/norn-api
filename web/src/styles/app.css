@@ -199,3 +199,40 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .pub-hero, .logs-split, .pg-split, .form-grid, .two-col { grid-template-columns: 1fr; }
   .kpi-grid, .cap-grid, .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ── Model Plaza & 40-Provider Channel Catalog (Norn v5.0) ───────────────── */
+.plaza-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.plaza-search { flex: 1; min-width: 220px; max-width: 380px; }
+.vendor-rail { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vendor-pill { display: inline-flex; align-items: center; gap: 6px; height: 31px; padding: 0 12px; border-radius: 999px; border: 0.5px solid var(--n-sep); background: var(--n-surface); color: var(--n-label-2); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: all 160ms var(--n-spring); }
+.vendor-pill:hover { background: var(--n-surface-2); color: var(--n-label); }
+.vendor-pill.active { background: var(--n-tint-soft); border-color: var(--n-tint); color: var(--n-tint); font-weight: 600; }
+.vendor-count { font-family: var(--n-mono); font-size: 11px; opacity: 0.72; }
+
+.cap-chip-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cap-chip { height: 27px; padding: 0 11px; border-radius: 999px; border: 0.5px solid var(--n-sep); background: transparent; color: var(--n-label-2); font-size: 11.5px; font-weight: 500; cursor: pointer; transition: all 140ms; }
+.cap-chip:hover { background: var(--n-fill-2); color: var(--n-label); }
+.cap-chip.active { background: var(--n-label); color: var(--n-ground); border-color: transparent; font-weight: 600; }
+
+.plaza-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(276px, 1fr)); gap: 13px; }
+.model-card { position: relative; background: var(--n-surface); border-radius: 18px; padding: 15px 16px; border: 0.5px solid var(--n-sep); box-shadow: inset 0 0.5px 0 var(--n-card-top-rim), var(--n-card-shadow); display: flex; flex-direction: column; gap: 11px; cursor: pointer; transition: transform 180ms var(--n-spring), border-color 180ms, box-shadow 180ms; }
+.model-card:hover { transform: translateY(-2px); border-color: var(--n-tint); }
+.model-card.selected { border-color: var(--n-tint); background: var(--n-surface-2); box-shadow: 0 0 0 1px var(--n-tint), var(--n-card-shadow); }
+.model-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.vendor-monogram { width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-family: var(--n-mono); font-size: 11.5px; font-weight: 700; flex-shrink: 0; border: 0.5px solid var(--n-sep); background: var(--n-fill-2); color: var(--n-label); }
+.model-price-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 9px 10px; border-radius: 12px; background: var(--n-fill-2); border: 0.5px solid var(--n-sep); }
+.model-price-cell { display: flex; flex-direction: column; gap: 2px; }
+.model-price-lbl { font-size: 10.5px; color: var(--n-label-3); }
+.model-price-val { font-family: var(--n-mono); font-size: 12.5px; font-weight: 600; }
+
+.provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(218px, 1fr)); gap: 10px; }
+.provider-card { position: relative; text-align: left; background: var(--n-surface); border-radius: 15px; padding: 12px 14px; border: 0.5px solid var(--n-sep); color: var(--n-label); display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: transform 150ms var(--n-spring), border-color 150ms, background 150ms; }
+.provider-card:hover { transform: translateY(-1px); background: var(--n-surface-2); border-color: var(--n-tint); }
+.provider-card.selected { border-color: var(--n-tint); background: var(--n-tint-soft); box-shadow: 0 0 0 1px var(--n-tint); }
+.provider-dot { width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; }
+.snippet-box { background: linear-gradient(160deg, rgba(12,12,14,0.95), rgba(5,5,7,0.98)); color: #e4e4e7; border-radius: 14px; padding: 12px 14px; font-family: var(--n-mono); font-size: 11.5px; line-height: 1.58; white-space: pre-wrap; word-break: break-all; border: 0.5px solid rgba(255,255,255,0.12); }
+
+@media (max-width: 900px) {
+  .plaza-grid { grid-template-columns: 1fr; }
+  .provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

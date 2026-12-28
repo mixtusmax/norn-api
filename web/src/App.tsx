@@ -25,11 +25,11 @@ const TITLES: Record<ScreenId, string> = {
   analytics: 'Usage Analytics',
   logs: 'Usage Logs',
   playground: 'Playground',
-  models: 'Models & Pricing',
+  models: 'Model Plaza',
   keys: 'API Keys',
   wallet: 'Wallet & Billing',
   redemption: 'Redemption Codes',
-  channels: 'Channels & Routing',
+  channels: 'All Channels & Routing',
   users: 'Users & Groups',
   security: 'Account Security',
   system: 'System & Protocols',
@@ -49,6 +49,7 @@ export function App() {
   });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [pgModel, setPgModel] = useState('claude-sonnet-4-6');
+  const [channelPresetId, setChannelPresetId] = useState('');
 
   const refreshSetupStatus = () =>
     api.setupStatus().then((st) => {
@@ -91,14 +92,16 @@ export function App() {
       case 'analytics':
         return <AnalyticsPage />;
       case 'channels':
-        return <ChannelsPage />;
+        return <ChannelsPage initialProviderId={channelPresetId} />;
       case 'keys':
         return <KeysPage />;
       case 'models':
         return (
           <ModelsPage
             isAdmin={user?.role === 'root_admin' || user?.role === 'admin'}
+            authenticated={Boolean(user)}
             onTryModel={(id) => { setPgModel(id); setScreen('playground'); }}
+            onConfigureProvider={(pid) => { setChannelPresetId(pid); setScreen('channels'); }}
           />
         );
       case 'logs':
@@ -130,6 +133,15 @@ export function App() {
           <LandingPage
             authenticated={Boolean(user)}
             onEnterConsole={handleEnterConsole}
+            onNav={setScreen}
+            onToggleMode={toggleMode}
+          />
+        ) : screen === 'models' && !user ? (
+          <ModelsPage
+            isAdmin={false}
+            publicView={true}
+            authenticated={false}
+            onTryModel={(id) => { setPgModel(id); setScreen('auth'); }}
             onNav={setScreen}
             onToggleMode={toggleMode}
           />

@@ -131,7 +131,7 @@ func ForwardEmbeddings(
 		}
 		upReq.Header.Set("Content-Type", "application/json")
 		upReq.Header.Set("User-Agent", "norn-api/1.0")
-		applyUpstreamAuth(upReq, ch.Protocol, upstreamKey)
+		applyUpstreamAuth(upReq, ch, upstreamKey)
 
 		attemptStart := time.Now()
 		resp, err := client.Do(upReq)
@@ -244,9 +244,11 @@ func buildEmbeddingUpstream(ch domain.Channel, req EmbeddingRequest) (string, []
 		return fmt.Sprintf("%s/v1beta/models/%s:batchEmbedContents", base, req.Model), b, err
 	}
 
-	// OpenAI-compatible embeddings
+	// OpenAI-compatible embeddings (respects /v1, /v2, /v3, /v4, or full /embeddings paths)
 	targetURL := base + "/v1/embeddings"
-	if strings.HasSuffix(base, "/v1") {
+	if strings.HasSuffix(strings.ToLower(base), "/embeddings") {
+		targetURL = base
+	} else if hasVersionSuffix(base) {
 		targetURL = base + "/embeddings"
 	}
 	if len(req.RawBody) > 0 {

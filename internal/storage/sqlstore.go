@@ -424,15 +424,65 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 
 func (s *SQLStore) seedDefaultModels(ctx context.Context, now string) error {
 	defaults := []domain.ModelPricing{
-		{ID: "claude-sonnet-4-6", Provider: "Anthropic", ContextWindow: "200K", InputPer1MMicros: 3_000_000, OutputPer1MMicros: 15_000_000, CacheReadPer1MMicros: 300_000, CacheWritePer1MMicros: 3_750_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"Anthropic Messages", "OpenAI Chat", "Responses"}},
-		{ID: "claude-opus-4-6", Provider: "Anthropic", ContextWindow: "200K", InputPer1MMicros: 15_000_000, OutputPer1MMicros: 75_000_000, CacheReadPer1MMicros: 1_500_000, CacheWritePer1MMicros: 18_750_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"Anthropic Messages", "OpenAI Chat"}},
-		{ID: "gpt-5.2-codex", Provider: "OpenAI", ContextWindow: "400K", InputPer1MMicros: 2_500_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 250_000, CacheWritePer1MMicros: 2_500_000, Capabilities: []string{"Tools", "Reasoning", "Cache"}, Protocols: []string{"OpenAI Responses", "OpenAI Chat"}},
+		// Anthropic
+		{ID: "claude-opus-4-6", Provider: "Anthropic", ContextWindow: "200K", InputPer1MMicros: 15_000_000, OutputPer1MMicros: 75_000_000, CacheReadPer1MMicros: 1_500_000, CacheWritePer1MMicros: 18_750_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"Anthropic Messages", "OpenAI Chat", "Responses"}},
+		{ID: "claude-sonnet-4-6", Provider: "Anthropic", ContextWindow: "200K", InputPer1MMicros: 3_000_000, OutputPer1MMicros: 15_000_000, CacheReadPer1MMicros: 300_000, CacheWritePer1MMicros: 3_750_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"Anthropic Messages", "OpenAI Chat", "Responses"}},
+		{ID: "claude-haiku-4-5", Provider: "Anthropic", ContextWindow: "200K", InputPer1MMicros: 800_000, OutputPer1MMicros: 4_000_000, CacheReadPer1MMicros: 80_000, CacheWritePer1MMicros: 1_000_000, Capabilities: []string{"Vision", "Tools", "Cache"}, Protocols: []string{"Anthropic Messages", "OpenAI Chat"}},
+
+		// OpenAI
+		{ID: "gpt-5", Provider: "OpenAI", ContextWindow: "400K", InputPer1MMicros: 1_250_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 125_000, CacheWritePer1MMicros: 1_250_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Responses", "OpenAI Chat"}},
+		{ID: "gpt-5.2-codex", Provider: "OpenAI", ContextWindow: "400K", InputPer1MMicros: 2_500_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 250_000, CacheWritePer1MMicros: 2_500_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Responses", "OpenAI Chat"}},
+		{ID: "gpt-4.1", Provider: "OpenAI", ContextWindow: "1M", InputPer1MMicros: 2_000_000, OutputPer1MMicros: 8_000_000, CacheReadPer1MMicros: 500_000, CacheWritePer1MMicros: 2_000_000, Capabilities: []string{"Vision", "Tools", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat", "Responses"}},
 		{ID: "gpt-4.1-mini", Provider: "OpenAI", ContextWindow: "1M", InputPer1MMicros: 400_000, OutputPer1MMicros: 1_600_000, CacheReadPer1MMicros: 100_000, CacheWritePer1MMicros: 400_000, Capabilities: []string{"Vision", "Tools", "Cache"}, Protocols: []string{"OpenAI Chat", "Responses"}},
-		{ID: "gemini-2.5-pro", Provider: "Google", ContextWindow: "1M", InputPer1MMicros: 1_250_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 310_000, CacheWritePer1MMicros: 1_250_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"Gemini Native", "OpenAI Chat"}},
-		{ID: "deepseek-r1", Provider: "DeepSeek", ContextWindow: "128K", InputPer1MMicros: 550_000, OutputPer1MMicros: 2_190_000, CacheReadPer1MMicros: 140_000, CacheWritePer1MMicros: 550_000, Capabilities: []string{"Reasoning", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+		{ID: "o3", Provider: "OpenAI", ContextWindow: "200K", InputPer1MMicros: 2_000_000, OutputPer1MMicros: 8_000_000, CacheReadPer1MMicros: 500_000, CacheWritePer1MMicros: 2_000_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"OpenAI Responses", "OpenAI Chat"}},
+		{ID: "o4-mini", Provider: "OpenAI", ContextWindow: "200K", InputPer1MMicros: 1_100_000, OutputPer1MMicros: 4_400_000, CacheReadPer1MMicros: 275_000, CacheWritePer1MMicros: 1_100_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Responses", "OpenAI Chat"}},
 		{ID: "text-embedding-3-small", Provider: "OpenAI", ContextWindow: "8K", InputPer1MMicros: 20_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"OpenAI Embeddings"}},
 		{ID: "text-embedding-3-large", Provider: "OpenAI", ContextWindow: "8K", InputPer1MMicros: 130_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"OpenAI Embeddings"}},
+
+		// Google
+		{ID: "gemini-2.5-pro", Provider: "Google", ContextWindow: "1M", InputPer1MMicros: 1_250_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 310_000, CacheWritePer1MMicros: 1_250_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"Gemini Native", "OpenAI Chat"}},
+		{ID: "gemini-2.5-flash", Provider: "Google", ContextWindow: "1M", InputPer1MMicros: 150_000, OutputPer1MMicros: 600_000, CacheReadPer1MMicros: 37_500, CacheWritePer1MMicros: 150_000, Capabilities: []string{"Vision", "Tools", "Reasoning", "Cache"}, Protocols: []string{"Gemini Native", "OpenAI Chat"}},
 		{ID: "gemini-embedding-001", Provider: "Google", ContextWindow: "2K", InputPer1MMicros: 150_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"Gemini Native", "OpenAI Embeddings"}},
+
+		// DeepSeek
+		{ID: "deepseek-r1", Provider: "DeepSeek", ContextWindow: "128K", InputPer1MMicros: 550_000, OutputPer1MMicros: 2_190_000, CacheReadPer1MMicros: 140_000, CacheWritePer1MMicros: 550_000, Capabilities: []string{"Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+		{ID: "deepseek-chat", Provider: "DeepSeek", ContextWindow: "128K", InputPer1MMicros: 270_000, OutputPer1MMicros: 1_100_000, CacheReadPer1MMicros: 70_000, CacheWritePer1MMicros: 270_000, Capabilities: []string{"Tools", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+
+		// xAI
+		{ID: "grok-3", Provider: "xAI", ContextWindow: "131K", InputPer1MMicros: 3_000_000, OutputPer1MMicros: 15_000_000, CacheReadPer1MMicros: 750_000, CacheWritePer1MMicros: 3_000_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "grok-3-mini", Provider: "xAI", ContextWindow: "131K", InputPer1MMicros: 300_000, OutputPer1MMicros: 500_000, CacheReadPer1MMicros: 75_000, CacheWritePer1MMicros: 300_000, Capabilities: []string{"Tools", "Reasoning", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+
+		// Alibaba Qwen
+		{ID: "qwen3-235b-a22b", Provider: "Alibaba", ContextWindow: "128K", InputPer1MMicros: 400_000, OutputPer1MMicros: 1_600_000, CacheReadPer1MMicros: 100_000, CacheWritePer1MMicros: 400_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "qwen-max", Provider: "Alibaba", ContextWindow: "128K", InputPer1MMicros: 1_600_000, OutputPer1MMicros: 6_400_000, CacheReadPer1MMicros: 400_000, CacheWritePer1MMicros: 1_600_000, Capabilities: []string{"Tools", "Vision", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "qwen-coder-plus", Provider: "Alibaba", ContextWindow: "128K", InputPer1MMicros: 500_000, OutputPer1MMicros: 2_000_000, CacheReadPer1MMicros: 125_000, CacheWritePer1MMicros: 500_000, Capabilities: []string{"Tools", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "qwq-32b", Provider: "Alibaba", ContextWindow: "131K", InputPer1MMicros: 200_000, OutputPer1MMicros: 600_000, CacheReadPer1MMicros: 50_000, CacheWritePer1MMicros: 200_000, Capabilities: []string{"Reasoning", "Coding"}, Protocols: []string{"OpenAI Chat"}},
+
+		// ByteDance Doubao
+		{ID: "doubao-1.5-pro-256k", Provider: "ByteDance", ContextWindow: "256K", InputPer1MMicros: 700_000, OutputPer1MMicros: 1_250_000, CacheReadPer1MMicros: 140_000, CacheWritePer1MMicros: 700_000, Capabilities: []string{"Tools", "Vision", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "doubao-1.5-thinking-pro", Provider: "ByteDance", ContextWindow: "128K", InputPer1MMicros: 550_000, OutputPer1MMicros: 2_200_000, CacheReadPer1MMicros: 110_000, CacheWritePer1MMicros: 550_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+
+		// Zhipu GLM
+		{ID: "glm-4.5", Provider: "Zhipu", ContextWindow: "128K", InputPer1MMicros: 600_000, OutputPer1MMicros: 2_200_000, CacheReadPer1MMicros: 120_000, CacheWritePer1MMicros: 600_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+		{ID: "glm-4-plus", Provider: "Zhipu", ContextWindow: "128K", InputPer1MMicros: 700_000, OutputPer1MMicros: 700_000, CacheReadPer1MMicros: 140_000, CacheWritePer1MMicros: 700_000, Capabilities: []string{"Tools", "Vision", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+
+		// Moonshot Kimi
+		{ID: "kimi-k2", Provider: "Moonshot", ContextWindow: "128K", InputPer1MMicros: 600_000, OutputPer1MMicros: 2_500_000, CacheReadPer1MMicros: 150_000, CacheWritePer1MMicros: 600_000, Capabilities: []string{"Tools", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat", "Anthropic Messages"}},
+		{ID: "moonshot-v1-128k", Provider: "Moonshot", ContextWindow: "128K", InputPer1MMicros: 1_200_000, OutputPer1MMicros: 1_200_000, CacheReadPer1MMicros: 300_000, CacheWritePer1MMicros: 1_200_000, Capabilities: []string{"Tools", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+
+		// MiniMax
+		{ID: "MiniMax-M1", Provider: "MiniMax", ContextWindow: "1M", InputPer1MMicros: 400_000, OutputPer1MMicros: 2_200_000, CacheReadPer1MMicros: 100_000, CacheWritePer1MMicros: 400_000, Capabilities: []string{"Tools", "Reasoning", "Coding", "Cache"}, Protocols: []string{"OpenAI Chat"}},
+
+		// Mistral
+		{ID: "mistral-large-latest", Provider: "Mistral", ContextWindow: "128K", InputPer1MMicros: 2_000_000, OutputPer1MMicros: 6_000_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Tools", "Coding"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "codestral-latest", Provider: "Mistral", ContextWindow: "256K", InputPer1MMicros: 300_000, OutputPer1MMicros: 900_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Coding", "Tools"}, Protocols: []string{"OpenAI Chat"}},
+
+		// Perplexity, Meta, Cohere, Jina
+		{ID: "sonar-pro", Provider: "Perplexity", ContextWindow: "200K", InputPer1MMicros: 3_000_000, OutputPer1MMicros: 15_000_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Search", "Reasoning"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "llama-4-maverick", Provider: "Meta", ContextWindow: "1M", InputPer1MMicros: 220_000, OutputPer1MMicros: 880_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Vision", "Tools", "Coding"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "llama-3.3-70b-instruct", Provider: "Meta", ContextWindow: "128K", InputPer1MMicros: 590_000, OutputPer1MMicros: 790_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Tools"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "command-a-03-2025", Provider: "Cohere", ContextWindow: "256K", InputPer1MMicros: 2_500_000, OutputPer1MMicros: 10_000_000, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Tools", "Reasoning"}, Protocols: []string{"OpenAI Chat"}},
+		{ID: "jina-embeddings-v3", Provider: "Jina", ContextWindow: "8K", InputPer1MMicros: 20_000, OutputPer1MMicros: 0, CacheReadPer1MMicros: 0, CacheWritePer1MMicros: 0, Capabilities: []string{"Embeddings"}, Protocols: []string{"OpenAI Embeddings"}},
 	}
 	for _, m := range defaults {
 		capsJSON, _ := json.Marshal(m.Capabilities)

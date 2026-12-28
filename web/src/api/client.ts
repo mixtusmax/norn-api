@@ -53,6 +53,53 @@ export interface ModelPricing {
   protocols: string[];
 }
 
+export interface PlazaModelItem extends ModelPricing {
+  routed: boolean;
+  available_channels: number;
+  groups: string[];
+}
+
+export interface PlazaVendorSummary {
+  name: string;
+  model_count: number;
+  routed_count: number;
+}
+
+export interface PlazaGroupMultiplier {
+  id: string;
+  label: string;
+  multiplier: number;
+}
+
+export interface ProviderCategory {
+  id: string;
+  label: string;
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  alias?: string;
+  category: string;
+  protocol: string;
+  default_base_url: string;
+  default_models: string[];
+  auth_header: string;
+  description: string;
+  accent: string;
+  requires_private_cidr?: boolean;
+}
+
+export interface PlazaResponse {
+  models: PlazaModelItem[];
+  vendors: PlazaVendorSummary[];
+  routed_total: number;
+  groups: PlazaGroupMultiplier[];
+  providers: ProviderPreset[];
+  categories: ProviderCategory[];
+  public_origin: string;
+}
+
 export interface UsageLog {
   id: string;
   created_at: string;
@@ -290,6 +337,9 @@ export const api = {
 
   analytics: (range: '24H' | '7D' | '30D' = '7D') =>
     req<AnalyticsReport>(`/api/v1/analytics?range=${range}`),
+
+  plaza: () => req<PlazaResponse>('/api/v1/plaza'),
+  providers: () => req<{ items: ProviderPreset[]; categories: ProviderCategory[] }>('/api/v1/providers'),
 
   models: () => req<{ items: ModelPricing[] }>('/api/v1/models'),
   createModel: (payload: Omit<ModelPricing, 'id'> & { id: string }) =>

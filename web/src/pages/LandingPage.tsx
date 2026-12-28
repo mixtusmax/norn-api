@@ -45,8 +45,8 @@ export function LandingPage({
 
         <nav className="pub-island glass" style={{ gap: 20 }}>
           <button className="pub-link-btn active" onClick={() => onNav('landing')}>Home</button>
+          <button className="pub-link-btn" onClick={() => onNav('models')}>Model Plaza</button>
           <button className="pub-link-btn" onClick={onEnterConsole}>Console</button>
-          <button className="pub-link-btn" onClick={() => onNav(authenticated ? 'models' : 'auth')}>Models</button>
           <button className="pub-link-btn" onClick={() => onNav(authenticated ? 'playground' : 'auth')}>Playground</button>
         </nav>
 
@@ -80,8 +80,8 @@ export function LandingPage({
             <button className="btn btn-primary" style={{ height: 40, padding: '0 20px' }} onClick={onEnterConsole}>
               Deploy Your Gateway →
             </button>
-            <button className="btn glass" style={{ height: 40, padding: '0 18px' }} onClick={() => onNav(authenticated ? 'models' : 'auth')}>
-              Explore Models
+            <button className="btn glass" style={{ height: 40, padding: '0 18px' }} onClick={() => onNav('models')}>
+              Explore Model Plaza (36+ Models · 40 Channels)
             </button>
           </div>
           <div className="hero-stats">

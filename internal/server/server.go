@@ -194,9 +194,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
-	// Public Health & Authenticated Prometheus Telemetry
+	// Public Health, Model Plaza, Provider Catalog & Authenticated Prometheus Telemetry
 	s.mux.HandleFunc("/healthz", s.handleHealth)
 	s.mux.HandleFunc("/metrics", s.handleMetrics)
+	s.mux.HandleFunc("/api/v1/plaza", s.handlePublicPlaza)
+	s.mux.HandleFunc("/api/v1/providers", s.handleProvidersCatalog)
 
 	// Multi-Protocol AI Gateway
 	s.mux.HandleFunc("/v1/models", s.handleGatewayModels)
