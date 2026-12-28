@@ -260,6 +260,36 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 			summary TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_alert_deliveries_created ON alert_deliveries (created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS invite_codes (
+			code TEXT PRIMARY KEY,
+			created_by_user_id TEXT NOT NULL,
+			created_by_name TEXT NOT NULL,
+			max_uses INTEGER NOT NULL CHECK (max_uses >= 1),
+			used_count INTEGER NOT NULL DEFAULT 0,
+			active INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS oauth_identities (
+			provider TEXT NOT NULL,
+			provider_subject TEXT NOT NULL,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			email TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (provider, provider_subject)
+		)`,
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS payment_orders (
+			id TEXT PRIMARY KEY,
+			external_id TEXT NOT NULL UNIQUE,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			provider TEXT NOT NULL,
+			amount_micros %s NOT NULL CHECK (amount_micros > 0),
+			currency TEXT NOT NULL DEFAULT 'usd',
+			status TEXT NOT NULL DEFAULT 'pending',
+			checkout_url TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			paid_at TEXT
+		)`, int64Type),
+		`CREATE INDEX IF NOT EXISTS idx_payment_orders_user_created ON payment_orders (user_id, created_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -283,6 +313,10 @@ func (s *SQLStore) migrate(ctx context.Context, cfg config.Config) error {
 		`ALTER TABLE workspace_settings ADD COLUMN alert_webhook_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workspace_settings ADD COLUMN alert_webhook_secret_enc TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workspace_settings ADD COLUMN alert_low_balance_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN allow_self_registration INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN require_invite_code INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN signup_bonus_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE workspace_settings ADD COLUMN referral_bonus_usd REAL NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alterCols {
 		_, _ = s.db.ExecContext(ctx, stmt) // ignore duplicate-column errors on already-migrated DBs
@@ -964,18 +998,20 @@ func (s *SQLStore) GetOverviewStats(ctx context.Context, since time.Time) (Overv
 
 func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, error) {
 	var (
-		ws                                                      domain.WorkspaceSettings
-		failInt, cachInt, aliasInt, strictInt, stripInt, piiInt int
-		aliasesJSON, uAt                                        string
+		ws                                                                        domain.WorkspaceSettings
+		failInt, cachInt, aliasInt, strictInt, stripInt, piiInt, regInt, invInt   int
+		aliasesJSON, uAt                                                          string
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT site_name, public_origin, retry_budget, sticky_window_sec, enable_failover, preserve_cache_breakpoints,
 		       model_alias_rewrite, strict_tool_schema, strip_reasoning_legacy, zero_log_pii_redaction, model_aliases_json,
-		       health_probe_interval_sec, alert_webhook_url, alert_webhook_secret_enc, alert_low_balance_usd, updated_at
+		       health_probe_interval_sec, alert_webhook_url, alert_webhook_secret_enc, alert_low_balance_usd,
+		       allow_self_registration, require_invite_code, signup_bonus_usd, referral_bonus_usd, updated_at
 		FROM workspace_settings WHERE id = 1`).
 		Scan(&ws.SiteName, &ws.PublicOrigin, &ws.RetryBudget, &ws.StickyWindowSec, &failInt, &cachInt,
 			&aliasInt, &strictInt, &stripInt, &piiInt, &aliasesJSON,
-			&ws.HealthProbeIntervalSec, &ws.AlertWebhookURL, &ws.AlertWebhookSecretEnc, &ws.AlertLowBalanceUSD, &uAt)
+			&ws.HealthProbeIntervalSec, &ws.AlertWebhookURL, &ws.AlertWebhookSecretEnc, &ws.AlertLowBalanceUSD,
+			&regInt, &invInt, &ws.SignupBonusUSD, &ws.ReferralBonusUSD, &uAt)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err
 	}
@@ -985,6 +1021,8 @@ func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, e
 	ws.StrictToolSchema = strictInt != 0
 	ws.StripReasoningLegacy = stripInt != 0
 	ws.ZeroLogPIIRedaction = piiInt != 0
+	ws.AllowSelfRegistration = regInt != 0
+	ws.RequireInviteCode = invInt != 0
 	ws.AlertWebhookSecretSet = ws.AlertWebhookSecretEnc != ""
 	ws.ModelAliases = make(map[string]string)
 	_ = json.Unmarshal([]byte(aliasesJSON), &ws.ModelAliases)
@@ -1014,6 +1052,12 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 	if ws.AlertLowBalanceUSD < 0 {
 		ws.AlertLowBalanceUSD = 0
 	}
+	if ws.SignupBonusUSD < 0 {
+		ws.SignupBonusUSD = 0
+	}
+	if ws.ReferralBonusUSD < 0 {
+		ws.ReferralBonusUSD = 0
+	}
 	if ws.ModelAliases == nil {
 		ws.ModelAliases = map[string]string{}
 	}
@@ -1031,14 +1075,16 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 		    enable_failover = ?, preserve_cache_breakpoints = ?,
 		    model_alias_rewrite = ?, strict_tool_schema = ?, strip_reasoning_legacy = ?, zero_log_pii_redaction = ?,
 		    model_aliases_json = ?, health_probe_interval_sec = ?, alert_webhook_url = ?,
-		    alert_webhook_secret_enc = ?, alert_low_balance_usd = ?, updated_at = ?
+		    alert_webhook_secret_enc = ?, alert_low_balance_usd = ?,
+		    allow_self_registration = ?, require_invite_code = ?, signup_bonus_usd = ?, referral_bonus_usd = ?, updated_at = ?
 		WHERE id = 1`),
 		strings.TrimSpace(ws.SiteName), strings.TrimRight(strings.TrimSpace(ws.PublicOrigin), "/"),
 		ws.RetryBudget, ws.StickyWindowSec,
 		b2i(ws.EnableFailover), b2i(ws.PreserveCacheBreakpoints),
 		b2i(ws.ModelAliasRewrite), b2i(ws.StrictToolSchema), b2i(ws.StripReasoningLegacy), b2i(ws.ZeroLogPIIRedaction),
 		string(aliasesJSON), ws.HealthProbeIntervalSec, strings.TrimSpace(ws.AlertWebhookURL),
-		ws.AlertWebhookSecretEnc, ws.AlertLowBalanceUSD, now.Format(time.RFC3339Nano),
+		ws.AlertWebhookSecretEnc, ws.AlertLowBalanceUSD,
+		b2i(ws.AllowSelfRegistration), b2i(ws.RequireInviteCode), ws.SignupBonusUSD, ws.ReferralBonusUSD, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return domain.WorkspaceSettings{}, err

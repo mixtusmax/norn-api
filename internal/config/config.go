@@ -26,6 +26,32 @@ type Config struct {
 	MaxBodyBytes           int64
 	WebDir                 string
 	MetricsToken           string
+
+	// OAuth2 / OIDC SSO (Feature 005)
+	OAuthGitHubClientID     string
+	OAuthGitHubClientSecret string
+	OAuthGitHubAuthURL      string
+	OAuthGitHubTokenURL     string
+	OAuthGitHubAPIURL       string
+
+	OAuthGoogleClientID     string
+	OAuthGoogleClientSecret string
+	OAuthGoogleAuthURL      string
+	OAuthGoogleTokenURL     string
+	OAuthGoogleUserInfoURL  string
+
+	OIDCName         string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCAuthURL      string
+	OIDCTokenURL     string
+	OIDCUserInfoURL  string
+
+	// Payments (Feature 005)
+	StripeSecretKey      string
+	StripeWebhookSecret  string
+	StripeAPIBase        string
+	PaymentWebhookSecret string
 }
 
 // Load reads environment variables, applies safe defaults, and ensures a master key is available.
@@ -43,6 +69,30 @@ func Load() (Config, error) {
 		MaxBodyBytes:    envInt64("NORN_MAX_BODY_BYTES", 10<<20), // 10 MiB
 		WebDir:          envString("NORN_WEB_DIR", "./web/dist"),
 		MetricsToken:    strings.TrimSpace(os.Getenv("NORN_METRICS_TOKEN")),
+
+		OAuthGitHubClientID:     strings.TrimSpace(os.Getenv("NORN_OAUTH_GITHUB_CLIENT_ID")),
+		OAuthGitHubClientSecret: strings.TrimSpace(os.Getenv("NORN_OAUTH_GITHUB_CLIENT_SECRET")),
+		OAuthGitHubAuthURL:      envString("NORN_OAUTH_GITHUB_AUTH_URL", "https://github.com/login/oauth/authorize"),
+		OAuthGitHubTokenURL:     envString("NORN_OAUTH_GITHUB_TOKEN_URL", "https://github.com/login/oauth/access_token"),
+		OAuthGitHubAPIURL:       strings.TrimRight(envString("NORN_OAUTH_GITHUB_API_URL", "https://api.github.com"), "/"),
+
+		OAuthGoogleClientID:     strings.TrimSpace(os.Getenv("NORN_OAUTH_GOOGLE_CLIENT_ID")),
+		OAuthGoogleClientSecret: strings.TrimSpace(os.Getenv("NORN_OAUTH_GOOGLE_CLIENT_SECRET")),
+		OAuthGoogleAuthURL:      envString("NORN_OAUTH_GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
+		OAuthGoogleTokenURL:     envString("NORN_OAUTH_GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"),
+		OAuthGoogleUserInfoURL:  envString("NORN_OAUTH_GOOGLE_USERINFO_URL", "https://openidconnect.googleapis.com/v1/userinfo"),
+
+		OIDCName:         envString("NORN_OIDC_NAME", "SSO"),
+		OIDCClientID:     strings.TrimSpace(os.Getenv("NORN_OIDC_CLIENT_ID")),
+		OIDCClientSecret: strings.TrimSpace(os.Getenv("NORN_OIDC_CLIENT_SECRET")),
+		OIDCAuthURL:      strings.TrimSpace(os.Getenv("NORN_OIDC_AUTH_URL")),
+		OIDCTokenURL:     strings.TrimSpace(os.Getenv("NORN_OIDC_TOKEN_URL")),
+		OIDCUserInfoURL:  strings.TrimSpace(os.Getenv("NORN_OIDC_USERINFO_URL")),
+
+		StripeSecretKey:      strings.TrimSpace(os.Getenv("NORN_STRIPE_SECRET_KEY")),
+		StripeWebhookSecret:  strings.TrimSpace(os.Getenv("NORN_STRIPE_WEBHOOK_SECRET")),
+		StripeAPIBase:        strings.TrimRight(envString("NORN_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
+		PaymentWebhookSecret: strings.TrimSpace(os.Getenv("NORN_PAYMENT_WEBHOOK_SECRET")),
 	}
 
 	if rawCIDRs := strings.TrimSpace(os.Getenv("NORN_ALLOW_PRIVATE_UPSTREAMS")); rawCIDRs != "" {

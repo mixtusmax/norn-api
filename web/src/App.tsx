@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, UserProfile } from './api/client';
+import { api, SetupStatus, UserProfile } from './api/client';
 import { Atmosphere } from './components/Atmosphere';
 import { ScreenId, Shell } from './components/Shell';
 import { LandingPage } from './pages/LandingPage';
@@ -39,14 +39,26 @@ const TITLES: Record<ScreenId, string> = {
 export function App() {
   const [mode, setMode] = useState<'dark' | 'light'>('dark');
   const [screen, setScreen] = useState<ScreenId>('landing');
-  const [initialized, setInitialized] = useState<boolean>(true);
+  const [setupInfo, setSetupInfo] = useState<SetupStatus>({
+    initialized: true,
+    site_name: 'Norn API',
+    allow_self_registration: false,
+    require_invite_code: false,
+    oauth_providers: [],
+    stripe_enabled: false,
+  });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [pgModel, setPgModel] = useState('claude-sonnet-4-6');
 
+  const refreshSetupStatus = () =>
+    api.setupStatus().then((st) => {
+      setSetupInfo(st);
+      return st;
+    });
+
   useEffect(() => {
-    api.setupStatus()
+    refreshSetupStatus()
       .then((st) => {
-        setInitialized(st.initialized);
         if (!st.initialized) {
           setScreen('auth');
           return;
@@ -59,7 +71,8 @@ export function App() {
   const toggleMode = () => setMode((m) => (m === 'dark' ? 'light' : 'dark'));
 
   const handleEnterConsole = () => {
-    if (!initialized || !user) {
+    if (!setupInfo.initialized || !user) {
+      refreshSetupStatus().catch(() => {});
       setScreen('auth');
     } else {
       setScreen('overview');
@@ -69,6 +82,7 @@ export function App() {
   const handleLogout = async () => {
     await api.logout().catch(() => {});
     setUser(null);
+    await refreshSetupStatus().catch(() => {});
     setScreen('auth');
   };
 
@@ -121,9 +135,9 @@ export function App() {
           />
         ) : screen === 'auth' || !user ? (
           <AuthSetupPage
-            initialized={initialized}
+            setupInfo={setupInfo}
             onAuthenticated={(u) => {
-              setInitialized(true);
+              setSetupInfo((prev) => ({ ...prev, initialized: true }));
               setUser(u);
               setScreen('overview');
             }}

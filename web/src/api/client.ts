@@ -88,6 +88,40 @@ export interface WorkspaceSettings {
   alert_webhook_url: string;
   alert_webhook_secret_set: boolean;
   alert_low_balance_usd: number;
+  allow_self_registration: boolean;
+  require_invite_code: boolean;
+  signup_bonus_usd: number;
+  referral_bonus_usd: number;
+}
+
+export interface SetupStatus {
+  initialized: boolean;
+  site_name: string;
+  allow_self_registration: boolean;
+  require_invite_code: boolean;
+  oauth_providers: Array<{ id: string; label: string }>;
+  stripe_enabled: boolean;
+}
+
+export interface InviteCodeItem {
+  code: string;
+  created_by_name: string;
+  max_uses: number;
+  used_count: number;
+  active: boolean;
+  created_at: string;
+}
+
+export interface PaymentOrderItem {
+  id: string;
+  external_id: string;
+  provider: string;
+  amount_usd: number;
+  currency: string;
+  status: 'pending' | 'paid' | 'failed';
+  checkout_url?: string;
+  created_at: string;
+  paid_at?: string;
 }
 
 export interface AlertDeliveryItem {
@@ -227,9 +261,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  setupStatus: () => req<{ initialized: boolean; site_name: string }>('/api/v1/auth/setup/status'),
+  setupStatus: () => req<SetupStatus>('/api/v1/auth/setup/status'),
   setup: (payload: { username: string; email: string; password: string; site_name: string; public_origin: string }) =>
     req<{ user: UserProfile }>('/api/v1/auth/setup', { method: 'POST', body: JSON.stringify(payload) }),
+  register: (payload: { username: string; email: string; password: string; invite_code?: string }) =>
+    req<{ user: UserProfile }>('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (login: string, password: string, totpCode?: string) =>
     req<{ user: UserProfile }>('/api/v1/auth/login', {
       method: 'POST',
@@ -345,6 +381,20 @@ export const api = {
     req<{ balance_usd: number; user: UserProfile; transaction: WalletTransaction }>('/api/v1/wallet/redeem', {
       method: 'POST',
       body: JSON.stringify({ code }),
+    }),
+
+  invites: () => req<{ items: InviteCodeItem[] }>('/api/v1/invites'),
+  createInvite: (max_uses: number) =>
+    req<InviteCodeItem>('/api/v1/invites', { method: 'POST', body: JSON.stringify({ max_uses }) }),
+  revokeInvite: (code: string) =>
+    req<{ revoked: boolean }>(`/api/v1/invites/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+
+  billingOrders: () =>
+    req<{ orders: PaymentOrderItem[]; stripe_enabled: boolean; custom_webhook_enabled: boolean }>('/api/v1/billing/orders'),
+  createCheckout: (amount_usd: number) =>
+    req<{ order: PaymentOrderItem; checkout_url?: string }>('/api/v1/billing/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ amount_usd }),
     }),
 
   vouchers: (status = 'all') => req<{ items: VoucherItem[] }>(`/api/v1/vouchers?status=${encodeURIComponent(status)}`),

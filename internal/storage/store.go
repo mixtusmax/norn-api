@@ -15,6 +15,8 @@ var (
 	ErrSpendCapExceeded  = errors.New("api key spend cap exceeded")
 	ErrLastRootProtected = errors.New("cannot suspend or demote the sole active root administrator")
 	ErrVoucherUsed       = errors.New("voucher already redeemed or voided")
+	ErrInviteInvalid     = errors.New("invite code is invalid, revoked, or exhausted")
+	ErrOrderAlreadyPaid  = errors.New("payment order already settled")
 )
 
 // Store defines the persistence boundary implemented by the dual SQLite/PostgreSQL SQLStore.
@@ -84,6 +86,18 @@ type Store interface {
 	UpdateSettings(ctx context.Context, s domain.WorkspaceSettings) (domain.WorkspaceSettings, error)
 	AppendAlertDelivery(ctx context.Context, d domain.AlertDelivery) error
 	ListAlertDeliveries(ctx context.Context, limit int) ([]domain.AlertDelivery, error)
+
+	// Commercialization: Self-Registration, Invites, OAuth & Idempotent Payments (Feature 005)
+	RegisterUserWithInvite(ctx context.Context, u domain.User, inviteCode string, signupBonusMicros, referralBonusMicros int64) (domain.User, string, error)
+	ListInvites(ctx context.Context, userID string, includeAll bool) ([]domain.InviteCode, error)
+	CreateInvite(ctx context.Context, inv domain.InviteCode) (domain.InviteCode, error)
+	DeactivateInvite(ctx context.Context, code, requesterID string, isAdmin bool) error
+	FindUserByOAuthIdentity(ctx context.Context, provider, subject string) (domain.User, error)
+	BindOAuthIdentity(ctx context.Context, id domain.OAuthIdentity) error
+	CreatePaymentOrder(ctx context.Context, ord domain.PaymentOrder) (domain.PaymentOrder, error)
+	UpdatePaymentOrderCheckout(ctx context.Context, id, externalID, checkoutURL string) error
+	ListPaymentOrders(ctx context.Context, userID string, includeAll bool, limit int) ([]domain.PaymentOrder, error)
+	SettlePaymentOrderOnce(ctx context.Context, externalID, orderID, fallbackUserID, provider string, amountMicros int64) (order domain.PaymentOrder, settledNow bool, err error)
 }
 
 type OverviewStats struct {

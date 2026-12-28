@@ -178,7 +178,43 @@ type WorkspaceSettings struct {
 	AlertWebhookSecretEnc    string            `json:"-"`
 	AlertWebhookSecretSet    bool              `json:"alert_webhook_secret_set"`
 	AlertLowBalanceUSD       float64           `json:"alert_low_balance_usd"`
+	AllowSelfRegistration    bool              `json:"allow_self_registration"`
+	RequireInviteCode        bool              `json:"require_invite_code"`
+	SignupBonusUSD           float64           `json:"signup_bonus_usd"`
+	ReferralBonusUSD         float64           `json:"referral_bonus_usd"`
 	UpdatedAt                time.Time         `json:"updated_at"`
+}
+
+type InviteCode struct {
+	Code            string    `json:"code"`
+	CreatedByUserID string    `json:"created_by_user_id"`
+	CreatedByName   string    `json:"created_by_name"`
+	MaxUses         int       `json:"max_uses"`
+	UsedCount       int       `json:"used_count"`
+	Active          bool      `json:"active"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type OAuthIdentity struct {
+	Provider        string    `json:"provider"`
+	ProviderSubject string    `json:"provider_subject"`
+	UserID          string    `json:"user_id"`
+	Email           string    `json:"email"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type PaymentOrder struct {
+	ID           string     `json:"id"`
+	ExternalID   string     `json:"external_id"`
+	UserID       string     `json:"user_id"`
+	Provider     string     `json:"provider"`
+	AmountMicros int64      `json:"amount_micros"`
+	AmountUSD    float64    `json:"amount_usd"`
+	Currency     string     `json:"currency"`
+	Status       string     `json:"status"` // "pending" | "paid" | "failed"
+	CheckoutURL  string     `json:"checkout_url,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	PaidAt       *time.Time `json:"paid_at,omitempty"`
 }
 
 type AlertDelivery struct {

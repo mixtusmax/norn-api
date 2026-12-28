@@ -65,8 +65,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'")
 	}
 
-	// Same-origin CSRF verification for state-changing console API requests
-	if strings.HasPrefix(r.URL.Path, "/api/v1/") && isMutatingMethod(r.Method) {
+	// Same-origin CSRF verification for state-changing console API requests (signed payment webhooks use HMAC, not cookies)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") && !strings.HasPrefix(r.URL.Path, "/api/v1/billing/webhook/") && isMutatingMethod(r.Method) {
 		if !s.checkSameOrigin(r) {
 			writeError(w, http.StatusForbidden, "cross-origin state-changing request rejected")
 			return
@@ -92,9 +92,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/v1/embeddings", s.handleGatewayEmbeddings)
 	s.mux.HandleFunc("/v1beta/models/", s.handleGatewayGemini)
 
-	// Auth & One-Time Setup
+	// Auth, One-Time Setup, Self-Registration & OAuth2/OIDC SSO
 	s.mux.HandleFunc("/api/v1/auth/setup/status", s.handleSetupStatus)
 	s.mux.HandleFunc("/api/v1/auth/setup", s.handleSetup)
+	s.mux.HandleFunc("/api/v1/auth/register", s.handleRegister)
+	s.mux.HandleFunc("/api/v1/auth/oauth/", s.handleOAuthRoute)
 	s.mux.HandleFunc("/api/v1/auth/login", s.handleLogin)
 	s.mux.HandleFunc("/api/v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("/api/v1/auth/me", s.requireAuth(s.handleMe))
@@ -130,6 +132,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/alerts/test", s.requireAdmin(s.handleAlertsTest))
 	s.mux.HandleFunc("/api/v1/alerts/history", s.requireAdmin(s.handleAlertsHistory))
 	s.mux.HandleFunc("/api/v1/system", s.requireAdmin(s.handleSystem))
+
+	// Feature 005: Invite Codes & Online Billing Checkout / Signed Webhooks
+	s.mux.HandleFunc("/api/v1/invites", s.requireAuth(s.handleInvites))
+	s.mux.HandleFunc("/api/v1/invites/", s.requireAuth(s.handleInviteByCode))
+	s.mux.HandleFunc("/api/v1/billing/orders", s.requireAuth(s.handleBillingOrders))
+	s.mux.HandleFunc("/api/v1/billing/checkout", s.requireAuth(s.handleBillingCheckout))
+	s.mux.HandleFunc("/api/v1/billing/webhook/stripe", s.handleStripeWebhook)
+	s.mux.HandleFunc("/api/v1/billing/webhook/custom", s.handleCustomPaymentWebhook)
 
 	// SPA Static Frontend
 	s.mux.HandleFunc("/", s.handleSPA)

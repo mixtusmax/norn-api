@@ -82,8 +82,12 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ws, _ := s.store.GetSettings(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"initialized": initialized,
-		"site_name":   ws.SiteName,
+		"initialized":             initialized,
+		"site_name":               ws.SiteName,
+		"allow_self_registration": ws.AllowSelfRegistration,
+		"require_invite_code":     ws.RequireInviteCode,
+		"oauth_providers":         s.configuredOAuthProviders(),
+		"stripe_enabled":          s.cfg.StripeSecretKey != "",
 	})
 }
 

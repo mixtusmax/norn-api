@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { api, WalletOverview } from '../api/client';
+import { api, InviteCodeItem, PaymentOrderItem, WalletOverview } from '../api/client';
 
 const GROUP_MULT: Record<string, string> = {
   default: '1.00× standard rate',
@@ -8,15 +8,30 @@ const GROUP_MULT: Record<string, string> = {
   vip: '0.75× VIP tier',
 };
 
+const TOPUP_PRESETS = [10, 25, 50, 100];
+
 export function WalletPage() {
   const [data, setData] = useState<WalletOverview | null>(null);
+  const [orders, setOrders] = useState<PaymentOrderItem[]>([]);
+  const [stripeEnabled, setStripeEnabled] = useState(false);
+  const [invites, setInvites] = useState<InviteCodeItem[]>([]);
+  const [topupAmount, setTopupAmount] = useState(25);
+  const [inviteMaxUses, setInviteMaxUses] = useState(5);
   const [code, setCode] = useState('');
+  const [copied, setCopied] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [okMsg, setOkMsg] = useState('');
 
   const load = () => {
     api.wallet().then(setData).catch((e) => setErr(e.message));
+    api.billingOrders()
+      .then((r) => {
+        setOrders(r.orders);
+        setStripeEnabled(r.stripe_enabled);
+      })
+      .catch(() => {});
+    api.invites().then((r) => setInvites(r.items)).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -38,12 +53,50 @@ export function WalletPage() {
     }
   };
 
+  const handleTopup = async (e: FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    setOkMsg('');
+    setBusy(true);
+    try {
+      const res = await api.createCheckout(Number(topupAmount));
+      if (res.checkout_url) {
+        window.location.href = res.checkout_url;
+        return;
+      }
+      setOkMsg(`Created pending order ${res.order.id} ($${res.order.amount_usd.toFixed(2)}). Settle via signed payment webhook.`);
+      load();
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateInvite = async () => {
+    setErr('');
+    setOkMsg('');
+    try {
+      const inv = await api.createInvite(Number(inviteMaxUses) || 1);
+      setOkMsg(`Generated invite code ${inv.code} (up to ${inv.max_uses} uses).`);
+      load();
+    } catch (ex) {
+      setErr((ex as Error).message);
+    }
+  };
+
+  const copyText = (val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopied(val);
+    setTimeout(() => setCopied(''), 1400);
+  };
+
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">Wallet & Billing</h1>
-          <p className="page-desc">Prepaid micro-dollar balance, single-use voucher redemption, and immutable credit ledger.</p>
+          <p className="page-desc">Prepaid micro-dollar balance, online top-up checkout, referral invites, and immutable credit ledger.</p>
         </div>
         <div className="head-actions">
           <a className="btn" style={{ textDecoration: 'none' }} href="/api/v1/wallet/export?format=csv" download="norn-wallet-ledger.csv">
@@ -79,6 +132,93 @@ export function WalletPage() {
           <span className="kpi-label">Tenant Group Tier</span>
           <span className="kpi-val" style={{ textTransform: 'capitalize' }}>{data?.tenant_group || 'default'}</span>
           <span className="kpi-sub">{GROUP_MULT[data?.tenant_group || 'default'] || '1.00× standard rate'}</span>
+        </div>
+      </div>
+
+      <div className="two-col">
+        <form onSubmit={handleTopup} className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <h2 className="card-title">Online Credit Top-Up</h2>
+            <span className={`pill-badge ${stripeEnabled ? 'b-ok' : 'b-neutral'} mono`}>
+              {stripeEnabled ? 'Stripe Live' : 'Webhook Mode'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {TOPUP_PRESETS.map((amt) => (
+              <button
+                type="button"
+                key={amt}
+                className={`btn btn-sm ${topupAmount === amt ? 'btn-primary' : ''}`}
+                onClick={() => setTopupAmount(amt)}
+              >
+                ${amt}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              className="input mono"
+              type="number"
+              min={1}
+              max={10000}
+              step="1"
+              style={{ flex: 1 }}
+              value={topupAmount}
+              onChange={(e) => setTopupAmount(Number(e.target.value))}
+            />
+            <button className="btn btn-primary" type="submit" disabled={busy}>
+              {stripeEnabled ? `Pay $${topupAmount}` : `Create $${topupAmount} Order`}
+            </button>
+          </div>
+          {orders.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '0.5px solid var(--n-sep)' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>Recent Payment Orders</span>
+              {orders.slice(0, 4).map((o) => (
+                <div key={o.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                  <span className="mono">{o.id} · ${o.amount_usd.toFixed(2)}</span>
+                  <span className={`pill-badge ${o.status === 'paid' ? 'b-ok' : 'b-warn'}`}>{o.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
+
+        <div className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <h2 className="card-title">Referral & Invite Codes</h2>
+            <span className="pill-badge b-neutral mono">{invites.length} codes</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              className="input mono"
+              type="number"
+              min={1}
+              max={100}
+              style={{ width: 96 }}
+              value={inviteMaxUses}
+              onChange={(e) => setInviteMaxUses(Number(e.target.value))}
+              title="Max uses"
+            />
+            <button type="button" className="btn btn-primary" style={{ flex: 1 }} onClick={handleCreateInvite}>
+              + Generate Invite Code
+            </button>
+          </div>
+          {invites.slice(0, 4).map((inv) => (
+            <div key={inv.code} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12 }}>
+              <div>
+                <span className="mono" style={{ fontWeight: 600 }}>{inv.code}</span>
+                <span className="mono" style={{ color: 'var(--n-label-3)', marginLeft: 8 }}>
+                  {inv.used_count}/{inv.max_uses}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn btn-sm" onClick={() => copyText(inv.code)}>{copied === inv.code ? 'Copied' : 'Copy'}</button>
+                {inv.active && (
+                  <button className="btn btn-sm" onClick={async () => { await api.revokeInvite(inv.code); load(); }}>Revoke</button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -139,7 +279,7 @@ export function WalletPage() {
             {(!data || data.transactions.length === 0) && (
               <tr>
                 <td colSpan={5} style={{ textAlign: 'center', color: 'var(--n-label-3)', padding: 28 }}>
-                  No wallet transactions recorded yet. Redeem a voucher or request an admin credit grant to top up.
+                  No wallet transactions recorded yet. Redeem a voucher or complete an online top-up.
                 </td>
               </tr>
             )}

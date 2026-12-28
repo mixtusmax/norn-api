@@ -70,6 +70,42 @@ export function SettingsPage() {
           <button className={`ios-switch ${ws.preserve_cache_breakpoints ? 'on' : ''}`} onClick={() => setWs({ ...ws, preserve_cache_breakpoints: !ws.preserve_cache_breakpoints })} />
         </div>
       </div>
+
+      <div className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <strong style={{ fontSize: 14.5 }}>Commercialization & Onboarding</strong>
+        <div className="setting-row" style={{ paddingTop: 4 }}>
+          <div>
+            <strong>Allow Public Self-Registration</strong>
+            <div style={{ fontSize: 12, color: 'var(--n-label-3)' }}>Enable Create Account tab and OAuth auto-provisioning for developer accounts.</div>
+          </div>
+          <button
+            className={`ios-switch ${ws.allow_self_registration ? 'on' : ''}`}
+            aria-label="Toggle Allow Public Self-Registration"
+            onClick={() => setWs({ ...ws, allow_self_registration: !ws.allow_self_registration })}
+          />
+        </div>
+        <div className="setting-row">
+          <div>
+            <strong>Require Invite Code for Registration</strong>
+            <div style={{ fontSize: 12, color: 'var(--n-label-3)' }}>Gate self-registration behind single-use or multi-use referral invite codes.</div>
+          </div>
+          <button
+            className={`ios-switch ${ws.require_invite_code ? 'on' : ''}`}
+            aria-label="Toggle Require Invite Code"
+            onClick={() => setWs({ ...ws, require_invite_code: !ws.require_invite_code })}
+          />
+        </div>
+        <div className="form-grid">
+          <div className="field">
+            <label className="field-label">Welcome Signup Bonus (USD)</label>
+            <input className="input mono" type="number" min={0} step="0.5" value={ws.signup_bonus_usd} onChange={(e) => setWs({ ...ws, signup_bonus_usd: Number(e.target.value) })} />
+          </div>
+          <div className="field">
+            <label className="field-label">Referrer Invite Bonus (USD)</label>
+            <input className="input mono" type="number" min={0} step="0.5" value={ws.referral_bonus_usd} onChange={(e) => setWs({ ...ws, referral_bonus_usd: Number(e.target.value) })} />
+          </div>
+        </div>
+      </div>
     </>
   );
 }
