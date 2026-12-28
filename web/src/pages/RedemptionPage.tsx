@@ -1,9 +1,20 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { api, VoucherItem } from '../api/client';
+import { useToast } from '../components/Toast';
+import { MessageKey, useI18n } from '../i18n';
 
 const PRESETS = [10, 50, 100, 500];
 
+const STATUS_KEYS: Record<'all' | 'unused' | 'redeemed' | 'voided', MessageKey> = {
+  all: 'redemption.filter.all',
+  unused: 'redemption.filter.unused',
+  redeemed: 'redemption.filter.redeemed',
+  voided: 'redemption.filter.voided',
+};
+
 export function RedemptionPage() {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const [status, setStatus] = useState<'all' | 'unused' | 'redeemed' | 'voided'>('all');
   const [items, setItems] = useState<VoucherItem[]>([]);
   const [prefix, setPrefix] = useState('NORN-PRO');
@@ -15,7 +26,7 @@ export function RedemptionPage() {
   const [okMsg, setOkMsg] = useState('');
 
   const load = (st = status) => {
-    api.vouchers(st).then((r) => setItems(r.items)).catch((e) => setErr(e.message));
+    api.vouchers(st).then((r) => setItems(r.items)).catch((e) => setErr(trErr(e.message)));
   };
 
   useEffect(() => { load(status); }, [status]);
@@ -27,10 +38,17 @@ export function RedemptionPage() {
     setBusy(true);
     try {
       const res = await api.createVouchers({ prefix, value_usd: Number(valueUSD), quantity: Number(quantity) });
-      setOkMsg(`Generated ${res.items.length} CSPRNG voucher code(s) worth $${Number(valueUSD).toFixed(2)} each.`);
+      const msg = t('redemption.toastGenerated', {
+        count: res.items.length,
+        val: Number(valueUSD).toFixed(2),
+      });
+      setOkMsg(msg);
+      toast.success(msg);
       load(status);
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -40,29 +58,40 @@ export function RedemptionPage() {
     setErr('');
     try {
       await api.voidVoucher(code);
+      toast.info(t('redemption.toastVoided', { code }));
       load(status);
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
   const copyCode = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
     setCopied(code);
+    toast.success(t('common.copiedToast'), 2200);
     setTimeout(() => setCopied(''), 1400);
+  };
+
+  const voucherStatusLabel = (st: string) => {
+    if (st === 'unused') return t('redemption.filter.unused');
+    if (st === 'redeemed') return t('redemption.filter.redeemed');
+    if (st === 'voided') return t('redemption.filter.voided');
+    return st;
   };
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Redemption Codes</h1>
-          <p className="page-desc">Generate cryptographically random 60-bit single-use prepaid vouchers and monitor redemption status.</p>
+          <h1 className="page-title">{t('nav.redemption')}</h1>
+          <p className="page-desc">{t('redemption.desc')}</p>
         </div>
-        <div className="segmented" role="tablist" aria-label="Voucher status filter">
+        <div className="segmented" role="tablist" aria-label={t('nav.redemption')}>
           {(['all', 'unused', 'redeemed', 'voided'] as const).map((s) => (
-            <button key={s} className={`seg-btn ${status === s ? 'active' : ''}`} onClick={() => setStatus(s)} style={{ textTransform: 'capitalize' }}>
-              {s}
+            <button key={s} className={`seg-btn ${status === s ? 'active' : ''}`} onClick={() => setStatus(s)}>
+              {t(STATUS_KEYS[s])}
             </button>
           ))}
         </div>
@@ -73,7 +102,7 @@ export function RedemptionPage() {
 
       <form onSubmit={handleGenerate} className="card card-body">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-          <h2 className="card-title">Generate Voucher Batch</h2>
+          <h2 className="card-title">{t('redemption.batchTitle')}</h2>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {PRESETS.map((p) => (
               <button
@@ -89,20 +118,20 @@ export function RedemptionPage() {
         </div>
         <div className="form-grid">
           <div className="field">
-            <label className="field-label">Code Prefix</label>
+            <label className="field-label">{t('redemption.prefix')}</label>
             <input className="input mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} maxLength={16} required />
           </div>
           <div className="field">
-            <label className="field-label">Denomination (USD)</label>
+            <label className="field-label">{t('redemption.denomination')}</label>
             <input className="input mono" type="number" min={0.01} step="0.01" max={100000} value={valueUSD} onChange={(e) => setValueUSD(Number(e.target.value))} required />
           </div>
           <div className="field">
-            <label className="field-label">Batch Quantity (1–50)</label>
+            <label className="field-label">{t('redemption.quantity')}</label>
             <input className="input mono" type="number" min={1} max={50} value={quantity} onChange={(e) => setQuantity(Number(e.target.value))} required />
           </div>
           <div className="field" style={{ justifyContent: 'flex-end' }}>
             <button className="btn btn-primary" type="submit" disabled={busy} style={{ height: 36 }}>
-              {busy ? 'Generating...' : `Generate ${quantity} Voucher${quantity > 1 ? 's' : ''}`}
+              {busy ? t('redemption.generating') : t('redemption.generateBtn', { count: quantity })}
             </button>
           </div>
         </div>
@@ -110,18 +139,18 @@ export function RedemptionPage() {
 
       <div className="card">
         <div className="card-head">
-          <span className="card-title">Issued Vouchers</span>
-          <span className="pill-badge b-neutral mono">{items.length} shown</span>
+          <span className="card-title">{t('redemption.issuedTitle')}</span>
+          <span className="pill-badge b-neutral mono">{t('redemption.shownCount', { count: items.length })}</span>
         </div>
         <table className="data-table">
           <thead>
             <tr>
-              <th>Voucher Code</th>
-              <th>Value</th>
-              <th>Status</th>
-              <th>Issued By</th>
-              <th>Redeemed By</th>
-              <th>Actions</th>
+              <th>{t('redemption.colCode')}</th>
+              <th>{t('redemption.colValue')}</th>
+              <th>{t('common.status')}</th>
+              <th>{t('redemption.colIssuedBy')}</th>
+              <th>{t('redemption.colRedeemedBy')}</th>
+              <th>{t('common.actions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -131,7 +160,7 @@ export function RedemptionPage() {
                 <td className="mono">${v.value_usd.toFixed(2)}</td>
                 <td>
                   <span className={`pill-badge ${v.status === 'unused' ? 'b-ok' : v.status === 'redeemed' ? 'b-neutral' : 'b-err'}`}>
-                    {v.status}
+                    {voucherStatusLabel(v.status)}
                   </span>
                 </td>
                 <td className="mono">{v.created_by}</td>
@@ -139,10 +168,10 @@ export function RedemptionPage() {
                 <td>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button className="btn btn-sm" onClick={() => copyCode(v.code)}>
-                      {copied === v.code ? 'Copied ✓' : 'Copy'}
+                      {copied === v.code ? t('common.copied') : t('common.copy')}
                     </button>
                     {v.status === 'unused' && (
-                      <button className="btn btn-sm" onClick={() => handleVoid(v.code)}>Void</button>
+                      <button className="btn btn-sm" onClick={() => handleVoid(v.code)}>{t('redemption.void')}</button>
                     )}
                   </div>
                 </td>
@@ -151,7 +180,7 @@ export function RedemptionPage() {
             {items.length === 0 && (
               <tr>
                 <td colSpan={6} style={{ textAlign: 'center', color: 'var(--n-label-3)', padding: 28 }}>
-                  No vouchers match the "{status}" filter.
+                  {t('redemption.empty', { status: t(STATUS_KEYS[status]) })}
                 </td>
               </tr>
             )}

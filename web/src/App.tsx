@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, SetupStatus, UserProfile } from './api/client';
 import { Atmosphere } from './components/Atmosphere';
 import { ScreenId, Shell } from './components/Shell';
+import { useToast } from './components/Toast';
+import { MessageKey, useI18n } from './i18n';
 import { LandingPage } from './pages/LandingPage';
 import { AuthSetupPage } from './pages/AuthSetupPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -18,26 +20,38 @@ import { SecurityPage } from './pages/SecurityPage';
 import { SystemPage } from './pages/SystemPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-const TITLES: Record<ScreenId, string> = {
-  landing: 'Norn API',
-  auth: 'Authentication',
-  overview: 'Overview',
-  analytics: 'Usage Analytics',
-  logs: 'Usage Logs',
-  playground: 'Playground',
-  models: 'Model Plaza',
-  keys: 'API Keys',
-  wallet: 'Wallet & Billing',
-  redemption: 'Redemption Codes',
-  channels: 'All Channels & Routing',
-  users: 'Users & Groups',
-  security: 'Account Security',
-  system: 'System & Protocols',
-  settings: 'System Settings',
+const TITLE_KEYS: Record<ScreenId, MessageKey> = {
+  landing: 'nav.landing',
+  auth: 'nav.auth',
+  overview: 'nav.overview',
+  analytics: 'nav.analytics',
+  logs: 'nav.logs',
+  playground: 'nav.playground',
+  models: 'nav.models',
+  keys: 'nav.keys',
+  wallet: 'nav.wallet',
+  redemption: 'nav.redemption',
+  channels: 'nav.channelsTitle',
+  users: 'nav.users',
+  security: 'nav.security',
+  system: 'nav.system',
+  settings: 'nav.settings',
 };
 
+function readInitialTheme(): 'dark' | 'light' {
+  try {
+    const saved = window.localStorage.getItem('norn_theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
+
 export function App() {
-  const [mode, setMode] = useState<'dark' | 'light'>('dark');
+  const { t } = useI18n();
+  const toast = useToast();
+  const [mode, setMode] = useState<'dark' | 'light'>(readInitialTheme);
   const [screen, setScreen] = useState<ScreenId>('landing');
   const [setupInfo, setSetupInfo] = useState<SetupStatus>({
     initialized: true,
@@ -50,6 +64,15 @@ export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [pgModel, setPgModel] = useState('claude-sonnet-4-6');
   const [channelPresetId, setChannelPresetId] = useState('');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-mode', mode);
+    try {
+      window.localStorage.setItem('norn_theme', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [mode]);
 
   const refreshSetupStatus = () =>
     api.setupStatus().then((st) => {
@@ -84,6 +107,7 @@ export function App() {
     await api.logout().catch(() => {});
     setUser(null);
     await refreshSetupStatus().catch(() => {});
+    toast.info(t('auth.logoutToast'));
     setScreen('auth');
   };
 
@@ -148,16 +172,21 @@ export function App() {
         ) : screen === 'auth' || !user ? (
           <AuthSetupPage
             setupInfo={setupInfo}
-            onAuthenticated={(u) => {
+            onAuthenticated={(u, isSetup) => {
               setSetupInfo((prev) => ({ ...prev, initialized: true }));
               setUser(u);
+              toast.success(
+                isSetup
+                  ? t('auth.setupSuccessToast')
+                  : t('auth.welcomeToast', { user: u.username }),
+              );
               setScreen('overview');
             }}
             onBackLanding={() => setScreen('landing')}
           />
         ) : (
           <Shell
-            title={TITLES[screen]}
+            title={t(TITLE_KEYS[screen])}
             screen={screen}
             mode={mode}
             user={user}

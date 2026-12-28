@@ -1,16 +1,20 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { api, InviteCodeItem, PaymentOrderItem, WalletOverview } from '../api/client';
+import { useToast } from '../components/Toast';
+import { MessageKey, useI18n } from '../i18n';
 
-const GROUP_MULT: Record<string, string> = {
-  default: '1.00× standard rate',
-  pro: '0.90× developer discount',
-  enterprise: '0.80× enterprise tier',
-  vip: '0.75× VIP tier',
+const GROUP_RATE_KEYS: Record<string, MessageKey> = {
+  default: 'wallet.rate.default',
+  pro: 'wallet.rate.pro',
+  enterprise: 'wallet.rate.enterprise',
+  vip: 'wallet.rate.vip',
 };
 
 const TOPUP_PRESETS = [10, 25, 50, 100];
 
 export function WalletPage() {
+  const { t, trErr, formatDateTime } = useI18n();
+  const toast = useToast();
   const [data, setData] = useState<WalletOverview | null>(null);
   const [orders, setOrders] = useState<PaymentOrderItem[]>([]);
   const [stripeEnabled, setStripeEnabled] = useState(false);
@@ -24,7 +28,7 @@ export function WalletPage() {
   const [okMsg, setOkMsg] = useState('');
 
   const load = () => {
-    api.wallet().then(setData).catch((e) => setErr(e.message));
+    api.wallet().then(setData).catch((e) => setErr(trErr(e.message)));
     api.billingOrders()
       .then((r) => {
         setOrders(r.orders);
@@ -44,10 +48,18 @@ export function WalletPage() {
     try {
       const res = await api.redeemVoucher(code.trim());
       setCode('');
-      setOkMsg(`Redeemed ${res.transaction.reference} (+$${res.transaction.delta_usd.toFixed(2)}). New balance: $${res.balance_usd.toFixed(2)}.`);
+      const msg = t('wallet.toastRedeemed', {
+        ref: res.transaction.reference,
+        delta: res.transaction.delta_usd.toFixed(2),
+        bal: res.balance_usd.toFixed(2),
+      });
+      setOkMsg(msg);
+      toast.success(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -64,10 +76,17 @@ export function WalletPage() {
         window.location.href = res.checkout_url;
         return;
       }
-      setOkMsg(`Created pending order ${res.order.id} ($${res.order.amount_usd.toFixed(2)}). Settle via signed payment webhook.`);
+      const msg = t('wallet.toastOrderCreated', {
+        id: res.order.id,
+        amount: res.order.amount_usd.toFixed(2),
+      });
+      setOkMsg(msg);
+      toast.success(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -78,34 +97,53 @@ export function WalletPage() {
     setOkMsg('');
     try {
       const inv = await api.createInvite(Number(inviteMaxUses) || 1);
-      setOkMsg(`Generated invite code ${inv.code} (up to ${inv.max_uses} uses).`);
+      const msg = t('wallet.toastInviteCreated', { code: inv.code, max: inv.max_uses });
+      setOkMsg(msg);
+      toast.success(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
+    }
+  };
+
+  const handleRevokeInvite = async (invCode: string) => {
+    try {
+      await api.revokeInvite(invCode);
+      toast.info(t('wallet.toastInviteRevoked', { code: invCode }));
+      load();
+    } catch (ex) {
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
   const copyText = (val: string) => {
     navigator.clipboard?.writeText(val).catch(() => {});
     setCopied(val);
+    toast.success(t('common.copiedToast'), 2200);
     setTimeout(() => setCopied(''), 1400);
   };
+
+  const groupKey = GROUP_RATE_KEYS[data?.tenant_group || 'default'] || 'wallet.rate.default';
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Wallet & Billing</h1>
-          <p className="page-desc">Prepaid micro-dollar balance, online top-up checkout, referral invites, and immutable credit ledger.</p>
+          <h1 className="page-title">{t('nav.wallet')}</h1>
+          <p className="page-desc">{t('wallet.desc')}</p>
         </div>
         <div className="head-actions">
           <a className="btn" style={{ textDecoration: 'none' }} href="/api/v1/wallet/export?format=csv" download="norn-wallet-ledger.csv">
-            Export CSV
+            {t('common.exportCsv')}
           </a>
           <a className="btn" style={{ textDecoration: 'none' }} href="/api/v1/wallet/export?format=json" download="norn-wallet-ledger.json">
-            Export JSON
+            {t('common.exportJson')}
           </a>
-          <button className="btn" onClick={load}>Refresh Ledger</button>
+          <button className="btn" onClick={load}>{t('wallet.refreshLedger')}</button>
         </div>
       </div>
 
@@ -114,33 +152,33 @@ export function WalletPage() {
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <span className="kpi-label">Available Balance</span>
+          <span className="kpi-label">{t('wallet.availableBalance')}</span>
           <span className="kpi-val">${(data?.balance_usd ?? 0).toFixed(2)}</span>
-          <span className="kpi-sub">Atomic micro-USD credit</span>
+          <span className="kpi-sub">{t('wallet.atomicCredit')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Cumulative Spend</span>
+          <span className="kpi-label">{t('wallet.cumulativeSpend')}</span>
           <span className="kpi-val">${(data?.spent_usd ?? 0).toFixed(4)}</span>
-          <span className="kpi-sub">Settled gateway invocations</span>
+          <span className="kpi-sub">{t('wallet.settledCalls')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Monthly Quota Cap</span>
-          <span className="kpi-val">{data && data.quota_usd > 0 ? `$${data.quota_usd.toFixed(2)}` : 'Unlimited'}</span>
-          <span className="kpi-sub">Account spend ceiling</span>
+          <span className="kpi-label">{t('wallet.monthlyCap')}</span>
+          <span className="kpi-val">{data && data.quota_usd > 0 ? `$${data.quota_usd.toFixed(2)}` : t('common.unlimited')}</span>
+          <span className="kpi-sub">{t('wallet.spendCeiling')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Tenant Group Tier</span>
+          <span className="kpi-label">{t('wallet.tenantTier')}</span>
           <span className="kpi-val" style={{ textTransform: 'capitalize' }}>{data?.tenant_group || 'default'}</span>
-          <span className="kpi-sub">{GROUP_MULT[data?.tenant_group || 'default'] || '1.00× standard rate'}</span>
+          <span className="kpi-sub">{t(groupKey)}</span>
         </div>
       </div>
 
       <div className="two-col">
         <form onSubmit={handleTopup} className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <h2 className="card-title">Online Credit Top-Up</h2>
+            <h2 className="card-title">{t('wallet.onlineTopup')}</h2>
             <span className={`pill-badge ${stripeEnabled ? 'b-ok' : 'b-neutral'} mono`}>
-              {stripeEnabled ? 'Stripe Live' : 'Webhook Mode'}
+              {stripeEnabled ? t('wallet.stripeLive') : t('wallet.webhookMode')}
             </span>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -167,12 +205,14 @@ export function WalletPage() {
               onChange={(e) => setTopupAmount(Number(e.target.value))}
             />
             <button className="btn btn-primary" type="submit" disabled={busy}>
-              {stripeEnabled ? `Pay $${topupAmount}` : `Create $${topupAmount} Order`}
+              {stripeEnabled
+                ? t('wallet.payBtn', { amount: topupAmount })
+                : t('wallet.createOrderBtn', { amount: topupAmount })}
             </button>
           </div>
           {orders.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '0.5px solid var(--n-sep)' }}>
-              <span style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>Recent Payment Orders</span>
+              <span style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>{t('wallet.recentOrders')}</span>
               {orders.slice(0, 4).map((o) => (
                 <div key={o.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
                   <span className="mono">{o.id} · ${o.amount_usd.toFixed(2)}</span>
@@ -185,8 +225,8 @@ export function WalletPage() {
 
         <div className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <h2 className="card-title">Referral & Invite Codes</h2>
-            <span className="pill-badge b-neutral mono">{invites.length} codes</span>
+            <h2 className="card-title">{t('wallet.invitesTitle')}</h2>
+            <span className="pill-badge b-neutral mono">{t('wallet.codesCount', { count: invites.length })}</span>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -197,10 +237,9 @@ export function WalletPage() {
               style={{ width: 96 }}
               value={inviteMaxUses}
               onChange={(e) => setInviteMaxUses(Number(e.target.value))}
-              title="Max uses"
             />
             <button type="button" className="btn btn-primary" style={{ flex: 1 }} onClick={handleCreateInvite}>
-              + Generate Invite Code
+              {t('wallet.genInvite')}
             </button>
           </div>
           {invites.slice(0, 4).map((inv) => (
@@ -212,9 +251,11 @@ export function WalletPage() {
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-sm" onClick={() => copyText(inv.code)}>{copied === inv.code ? 'Copied' : 'Copy'}</button>
+                <button className="btn btn-sm" onClick={() => copyText(inv.code)}>
+                  {copied === inv.code ? t('common.copied') : t('common.copy')}
+                </button>
                 {inv.active && (
-                  <button className="btn btn-sm" onClick={async () => { await api.revokeInvite(inv.code); load(); }}>Revoke</button>
+                  <button className="btn btn-sm" onClick={() => handleRevokeInvite(inv.code)}>{t('common.revoke')}</button>
                 )}
               </div>
             </div>
@@ -225,10 +266,10 @@ export function WalletPage() {
       <form onSubmit={handleRedeem} className="card card-body">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h2 className="card-title">Redeem Prepaid Voucher</h2>
-            <p style={{ fontSize: 12.5, color: 'var(--n-label-3)' }}>Enter a single-use voucher code generated by your administrator. Whitespace and case are normalized automatically.</p>
+            <h2 className="card-title">{t('wallet.redeemTitle')}</h2>
+            <p style={{ fontSize: 12.5, color: 'var(--n-label-3)' }}>{t('wallet.redeemDesc')}</p>
           </div>
-          <span className="pill-badge b-neutral mono">ACID Single-Use</span>
+          <span className="pill-badge b-neutral mono">{t('wallet.acidBadge')}</span>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <input
@@ -240,30 +281,30 @@ export function WalletPage() {
             required
           />
           <button className="btn btn-primary" type="submit" disabled={busy}>
-            {busy ? 'Redeeming...' : 'Redeem Code'}
+            {busy ? t('wallet.redeeming') : t('wallet.redeemBtn')}
           </button>
         </div>
       </form>
 
       <div className="card">
         <div className="card-head">
-          <span className="card-title">Immutable Billing Ledger</span>
-          <span className="pill-badge b-neutral mono">{data?.transactions.length ?? 0} entries</span>
+          <span className="card-title">{t('wallet.ledgerTitle')}</span>
+          <span className="pill-badge b-neutral mono">{t('wallet.entriesCount', { count: data?.transactions.length ?? 0 })}</span>
         </div>
         <table className="data-table">
           <thead>
             <tr>
-              <th>Timestamp</th>
-              <th>Type</th>
-              <th>Reference</th>
-              <th>Delta</th>
-              <th>Resulting Balance</th>
+              <th>{t('common.timestamp')}</th>
+              <th>{t('wallet.colType')}</th>
+              <th>{t('wallet.colRef')}</th>
+              <th>{t('wallet.colDelta')}</th>
+              <th>{t('wallet.colBalance')}</th>
             </tr>
           </thead>
           <tbody>
             {(data?.transactions || []).map((tx) => (
               <tr key={tx.id}>
-                <td className="mono" style={{ fontSize: 12 }}>{new Date(tx.created_at).toLocaleString()}</td>
+                <td className="mono" style={{ fontSize: 12 }}>{formatDateTime(tx.created_at)}</td>
                 <td>
                   <span className={`pill-badge ${tx.delta_usd >= 0 ? 'b-ok' : 'b-neutral'}`}>
                     {tx.tx_type.replace('_', ' ')}
@@ -279,7 +320,7 @@ export function WalletPage() {
             {(!data || data.transactions.length === 0) && (
               <tr>
                 <td colSpan={5} style={{ textAlign: 'center', color: 'var(--n-label-3)', padding: 28 }}>
-                  No wallet transactions recorded yet. Redeem a voucher or complete an online top-up.
+                  {t('wallet.emptyLedger')}
                 </td>
               </tr>
             )}

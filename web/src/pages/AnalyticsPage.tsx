@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnalyticsReport, api, DailySpendPoint } from '../api/client';
+import { useI18n } from '../i18n';
 
 const SERIES_COLORS = {
   claude: 'var(--n-label)',
@@ -16,6 +17,7 @@ function fmtCompact(n: number): string {
 }
 
 export function AnalyticsPage() {
+  const { t, trErr, locale } = useI18n();
   const [range, setRange] = useState<'24H' | '7D' | '30D'>('7D');
   const [data, setData] = useState<AnalyticsReport | null>(null);
   const [hovered, setHovered] = useState<DailySpendPoint | null>(null);
@@ -23,8 +25,8 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     setErr('');
-    api.analytics(range).then(setData).catch((e) => setErr(e.message));
-  }, [range]);
+    api.analytics(range).then(setData).catch((e) => setErr(trErr(e.message)));
+  }, [range, trErr]);
 
   const series = data?.daily_series || [];
   const maxDay = Math.max(0.01, ...series.map((d) => d.total_usd));
@@ -33,8 +35,8 @@ export function AnalyticsPage() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Usage Analytics</h1>
-          <p className="page-desc">SQL-aggregated token volume, prompt-cache efficiency, and model-family spend attribution.</p>
+          <h1 className="page-title">{t('nav.analytics')}</h1>
+          <p className="page-desc">{t('analytics.desc')}</p>
         </div>
         <div className="segmented" role="tablist" aria-label="Time window">
           {(['24H', '7D', '30D'] as const).map((r) => (
@@ -49,30 +51,30 @@ export function AnalyticsPage() {
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <span className="kpi-label">Total Tokens ({range})</span>
+          <span className="kpi-label">{t('analytics.totalTokens', { range })}</span>
           <span className="kpi-val">{fmtCompact(data?.total_tokens ?? 0)}</span>
-          <span className="kpi-sub">{data?.total_requests ?? 0} settled requests</span>
+          <span className="kpi-sub">{t('analytics.settledReqs', { count: data?.total_requests ?? 0 })}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Prompt Cache Hit Ratio</span>
+          <span className="kpi-label">{t('analytics.cacheRatio')}</span>
           <span className="kpi-val">{(data?.cache_hit_ratio ?? 0).toFixed(1)}%</span>
-          <span className="kpi-sub">Cache reads / total input</span>
+          <span className="kpi-sub">{t('analytics.cacheSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Total Spend ({range})</span>
+          <span className="kpi-label">{t('analytics.totalSpend', { range })}</span>
           <span className="kpi-val">${(data?.total_spend_usd ?? 0).toFixed(4)}</span>
-          <span className="kpi-sub">Fixed-point micro-USD ledger</span>
+          <span className="kpi-sub">{t('analytics.ledgerSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Peak RPM / Error Rate</span>
+          <span className="kpi-label">{t('analytics.peakRpm')}</span>
           <span className="kpi-val">{data?.peak_rpm ?? 0} RPM</span>
-          <span className="kpi-sub">{(data?.error_rate_pct ?? 0).toFixed(2)}% HTTP 4xx/5xx</span>
+          <span className="kpi-sub">{t('analytics.errSub', { rate: (data?.error_rate_pct ?? 0).toFixed(2) })}</span>
         </div>
       </div>
 
       <div className="card">
         <div className="card-head">
-          <span className="card-title">Daily Spend by Model Family</span>
+          <span className="card-title">{t('analytics.dailySpend')}</span>
           <div className="chart-legend">
             <span><span className="legend-dot" style={{ background: SERIES_COLORS.claude }} />Claude</span>
             <span><span className="legend-dot" style={{ background: SERIES_COLORS.gpt }} />GPT</span>
@@ -81,15 +83,24 @@ export function AnalyticsPage() {
           </div>
         </div>
         <div className="card-body">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, minHeight: 22 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, minHeight: 22, gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, color: 'var(--n-label-3)' }}>
               {hovered
-                ? `${hovered.day} · Total $${hovered.total_usd.toFixed(4)} (Claude $${hovered.claude.toFixed(4)} · GPT $${hovered.gpt.toFixed(4)} · Gemini $${hovered.gemini.toFixed(4)} · DeepSeek $${hovered.deepseek.toFixed(4)})`
-                : 'Hover any bar to inspect exact per-family spend'}
+                ? t('analytics.hoverDetail', {
+                    day: hovered.day,
+                    total: hovered.total_usd.toFixed(4),
+                    claude: hovered.claude.toFixed(4),
+                    gpt: hovered.gpt.toFixed(4),
+                    gemini: hovered.gemini.toFixed(4),
+                    deepseek: hovered.deepseek.toFixed(4),
+                  })
+                : t('analytics.hoverHint')}
             </span>
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>Peak ${maxDay.toFixed(4)}/day</span>
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>
+              {t('analytics.peakDay', { val: maxDay.toFixed(4) })}
+            </span>
           </div>
-          <svg viewBox="0 0 720 190" style={{ width: '100%', height: 190, display: 'block' }} role="img" aria-label="Daily spend chart">
+          <svg viewBox="0 0 720 190" style={{ width: '100%', height: 190, display: 'block' }} role="img" aria-label={t('analytics.dailySpend')}>
             {[0, 0.5, 1].map((g) => (
               <line key={g} x1={12} x2={708} y1={16 + g * 136} y2={16 + g * 136} stroke="currentColor" strokeOpacity={0.09} strokeDasharray="3 4" />
             ))}
@@ -135,18 +146,20 @@ export function AnalyticsPage() {
 
       <div className="card">
         <div className="card-head">
-          <span className="card-title">Model Attribution Breakdown</span>
-          <span className="pill-badge b-neutral mono">{data?.model_breakdown.length ?? 0} active models</span>
+          <span className="card-title">{t('analytics.breakdown')}</span>
+          <span className="pill-badge b-neutral mono">
+            {t('analytics.activeModels', { count: data?.model_breakdown.length ?? 0 })}
+          </span>
         </div>
         <table className="data-table">
           <thead>
             <tr>
-              <th>Model</th>
-              <th>Requests</th>
-              <th>Input Tokens</th>
-              <th>Cache Read</th>
-              <th>Output Tokens</th>
-              <th>Attributed Spend</th>
+              <th>{t('common.model')}</th>
+              <th>{t('common.requests')}</th>
+              <th>{t('analytics.inputTokens')}</th>
+              <th>{t('analytics.cacheRead')}</th>
+              <th>{t('analytics.outputTokens')}</th>
+              <th>{t('analytics.attributedSpend')}</th>
             </tr>
           </thead>
           <tbody>
@@ -154,16 +167,16 @@ export function AnalyticsPage() {
               <tr key={m.model}>
                 <td className="mono" style={{ fontWeight: 600 }}>{m.model}</td>
                 <td className="mono">{m.requests}</td>
-                <td className="mono">{m.input_tokens.toLocaleString()}</td>
-                <td className="mono">{m.cache_read_tokens.toLocaleString()}</td>
-                <td className="mono">{m.output_tokens.toLocaleString()}</td>
+                <td className="mono">{m.input_tokens.toLocaleString(locale)}</td>
+                <td className="mono">{m.cache_read_tokens.toLocaleString(locale)}</td>
+                <td className="mono">{m.output_tokens.toLocaleString(locale)}</td>
                 <td className="mono" style={{ fontWeight: 600 }}>${m.cost_usd.toFixed(5)}</td>
               </tr>
             ))}
             {(!data || data.model_breakdown.length === 0) && (
               <tr>
                 <td colSpan={6} style={{ textAlign: 'center', color: 'var(--n-label-3)', padding: 28 }}>
-                  No usage logs recorded in this {range} window yet. Route a request through Gateway or Playground to populate analytics.
+                  {t('analytics.empty', { range })}
                 </td>
               </tr>
             )}

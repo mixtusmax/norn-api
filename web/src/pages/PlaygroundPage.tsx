@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ModelPricing } from '../api/client';
+import { useToast } from '../components/Toast';
+import { useI18n } from '../i18n';
 
 interface ToolCallView {
   id: string;
@@ -35,11 +37,13 @@ const SAMPLE_TOOLS_JSON = JSON.stringify(
 );
 
 export function PlaygroundPage({ initialModel }: { initialModel: string }) {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const [models, setModels] = useState<ModelPricing[]>([]);
   const [model, setModel] = useState(initialModel || 'claude-sonnet-4-6');
   const [temp, setTemp] = useState(0.7);
   const [maxTokens, setMaxTokens] = useState(1024);
-  const [systemPrompt, setSystemPrompt] = useState('You are a concise, accurate assistant.');
+  const [systemPrompt, setSystemPrompt] = useState(() => t('pg.defaultSystem'));
   const [imageUrl, setImageUrl] = useState('');
   const [enableTools, setEnableTools] = useState(false);
   const [toolsJson, setToolsJson] = useState(SAMPLE_TOOLS_JSON);
@@ -60,10 +64,12 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
     if (enableTools && toolsJson.trim()) {
       try {
         const v = JSON.parse(toolsJson);
-        if (!Array.isArray(v)) throw new Error('Tools JSON must be an array of tool definitions.');
+        if (!Array.isArray(v)) throw new Error('JSON array required');
         parsedTools = v;
       } catch (ex) {
-        setErr(`Invalid Tools JSON: ${(ex as Error).message}`);
+        const msg = t('pg.invalidTools', { err: (ex as Error).message });
+        setErr(msg);
+        toast.error(msg);
         return;
       }
     }
@@ -83,7 +89,7 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
         max_tokens: maxTokens,
       });
       const msg = res.choices?.[0]?.message;
-      const text = msg?.content || (msg?.tool_calls?.length ? '' : '(empty response)');
+      const text = msg?.content || (msg?.tool_calls?.length ? '' : t('pg.emptyResp'));
       const reasoning = msg?.reasoning_content || undefined;
       const toolCalls = msg?.tool_calls?.map((tc) => ({
         id: tc.id,
@@ -96,7 +102,9 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
         : model;
       setMessages((m) => [...m, { role: 'assistant', text, reasoning, toolCalls, meta }]);
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setSending(false);
     }
@@ -106,8 +114,8 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Playground</h1>
-          <p className="page-desc">Test live routing with multimodal vision URLs, structured tool schemas, and extended thinking traces.</p>
+          <h1 className="page-title">{t('nav.playground')}</h1>
+          <p className="page-desc">{t('pg.desc')}</p>
         </div>
         <div className="head-actions">
           <select className="select-input mono" value={model} onChange={(e) => setModel(e.target.value)}>
@@ -115,7 +123,7 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
               <option key={m.id} value={m.id}>{m.id}</option>
             ))}
           </select>
-          <button className="btn" onClick={() => setMessages([])}>Clear</button>
+          <button className="btn" onClick={() => setMessages([])}>{t('common.clear')}</button>
         </div>
       </div>
 
@@ -126,7 +134,7 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
           <div className="chat-stream">
             {messages.length === 0 && (
               <div style={{ color: 'var(--n-label-3)', fontSize: 13 }}>
-                Configure at least one upstream channel for {model}, optionally attach an image URL or tool definitions on the right, then send a prompt below.
+                {t('pg.empty', { model })}
               </div>
             )}
             {messages.map((m, i) => (
@@ -139,7 +147,7 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
                 {m.reasoning && (
                   <details style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--n-fill-2)', border: '0.5px solid var(--n-sep)' }}>
                     <summary className="mono" style={{ cursor: 'pointer', fontSize: 11.5, fontWeight: 600, color: 'var(--n-label-2)' }}>
-                      Extended Thinking Trace
+                      {t('pg.thinkingTrace')}
                     </summary>
                     <div className="mono" style={{ fontSize: 12, color: 'var(--n-label-2)', marginTop: 6, whiteSpace: 'pre-wrap' }}>
                       {m.reasoning}
@@ -173,31 +181,31 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && send()}
-              placeholder="Send a prompt through Norn API..."
+              placeholder={t('pg.placeholder')}
             />
             <button className="btn btn-primary" disabled={sending} onClick={send}>
-              {sending ? 'Routing...' : 'Send'}
+              {sending ? t('pg.routing') : t('pg.send')}
             </button>
           </div>
         </div>
 
         <aside className="inspector-sheet">
           <div className="sheet-grabber" />
-          <strong>Parameters</strong>
+          <strong>{t('pg.params')}</strong>
           <div className="field">
-            <label className="field-label">Temperature ({temp})</label>
+            <label className="field-label">{t('pg.temp', { val: temp })}</label>
             <input type="range" min={0} max={1} step={0.1} value={temp} onChange={(e) => setTemp(Number(e.target.value))} />
           </div>
           <div className="field">
-            <label className="field-label">Max Tokens ({maxTokens})</label>
+            <label className="field-label">{t('pg.maxTokens', { val: maxTokens })}</label>
             <input type="range" min={128} max={4096} step={128} value={maxTokens} onChange={(e) => setMaxTokens(Number(e.target.value))} />
           </div>
           <div className="field">
-            <label className="field-label">System Prompt</label>
+            <label className="field-label">{t('pg.systemPrompt')}</label>
             <input className="input" value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} />
           </div>
           <div className="field">
-            <label className="field-label">Vision Image URL / Data URI (Optional)</label>
+            <label className="field-label">{t('pg.visionUrl')}</label>
             <input
               className="input mono"
               value={imageUrl}
@@ -207,19 +215,19 @@ export function PlaygroundPage({ initialModel }: { initialModel: string }) {
           </div>
           <div className="setting-row" style={{ padding: '6px 0' }}>
             <div>
-              <strong style={{ fontSize: 13 }}>Structured Tool Schemas</strong>
-              <div style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>Attach JSON function definitions</div>
+              <strong style={{ fontSize: 13 }}>{t('pg.toolsTitle')}</strong>
+              <div style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>{t('pg.toolsSub')}</div>
             </div>
             <button
               type="button"
               className={`ios-switch ${enableTools ? 'on' : ''}`}
-              aria-label="Toggle Structured Tool Schemas"
+              aria-label={t('pg.toolsTitle')}
               onClick={() => setEnableTools((v) => !v)}
             />
           </div>
           {enableTools && (
             <div className="field">
-              <label className="field-label">Tools JSON Array</label>
+              <label className="field-label">{t('pg.toolsJson')}</label>
               <textarea
                 className="input mono"
                 style={{ height: 150, padding: 10, resize: 'vertical', lineHeight: 1.45, fontSize: 11.5 }}

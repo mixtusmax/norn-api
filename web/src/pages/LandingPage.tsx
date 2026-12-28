@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { NornMark } from '../components/Atmosphere';
+import { LocaleSwitcher } from '../components/LocaleSwitcher';
 import { ScreenId } from '../components/Shell';
+import { useI18n } from '../i18n';
 
 const PROTOCOLS = {
   chat: {
@@ -32,6 +34,7 @@ export function LandingPage({
   onNav: (s: ScreenId) => void;
   onToggleMode: () => void;
 }) {
+  const { t } = useI18n();
   const [proto, setProto] = useState<keyof typeof PROTOCOLS>('chat');
   const p = PROTOCOLS[proto];
 
@@ -44,18 +47,19 @@ export function LandingPage({
         </div>
 
         <nav className="pub-island glass" style={{ gap: 20 }}>
-          <button className="pub-link-btn active" onClick={() => onNav('landing')}>Home</button>
-          <button className="pub-link-btn" onClick={() => onNav('models')}>Model Plaza</button>
-          <button className="pub-link-btn" onClick={onEnterConsole}>Console</button>
-          <button className="pub-link-btn" onClick={() => onNav(authenticated ? 'playground' : 'auth')}>Playground</button>
+          <button className="pub-link-btn active" onClick={() => onNav('landing')}>{t('nav.landing')}</button>
+          <button className="pub-link-btn" onClick={() => onNav('models')}>{t('nav.models')}</button>
+          <button className="pub-link-btn" onClick={onEnterConsole}>{t('nav.overview')}</button>
+          <button className="pub-link-btn" onClick={() => onNav(authenticated ? 'playground' : 'auth')}>{t('nav.playground')}</button>
         </nav>
 
-        <div className="pub-island glass" style={{ padding: '0 8px 0 14px', gap: 10 }}>
-          <button className="celestial-toggle" onClick={onToggleMode} aria-label="Toggle Day/Night">
+        <div className="pub-island glass" style={{ padding: '0 8px 0 12px', gap: 10 }}>
+          <LocaleSwitcher />
+          <button className="celestial-toggle" onClick={onToggleMode} aria-label={t('common.toggleTheme')}>
             <span className="celestial-thumb" />
           </button>
           <button className="btn btn-primary btn-sm" onClick={onEnterConsole}>
-            {authenticated ? 'Open Console →' : 'Sign in →'}
+            {authenticated ? t('common.openConsole') : t('common.signInArrow')}
           </button>
         </div>
       </header>
@@ -64,30 +68,26 @@ export function LandingPage({
         <div>
           <div className="pill-badge b-neutral glass" style={{ marginBottom: 18 }}>
             <span className="beacon b-dot-ok" />
-            <span>AI Gateway Infrastructure · Clean-Room AGPLv3</span>
+            <span>{t('landing.badge')}</span>
           </div>
           <h1 className="hero-h1">
-            Weave Every Model.
+            {t('landing.heroLine1')}
             <br />
-            One Cosmic Gateway.
+            {t('landing.heroLine2')}
           </h1>
-          <p className="hero-p">
-            Route OpenAI, Anthropic, Gemini, and self-hosted pools through one deterministic orbit
-            with AES-256-GCM credential protection, SSRF isolation, cache-aware micro-dollar
-            accounting, and bounded pre-first-byte failover.
-          </p>
+          <p className="hero-p">{t('landing.heroDesc')}</p>
           <div className="hero-cta">
             <button className="btn btn-primary" style={{ height: 40, padding: '0 20px' }} onClick={onEnterConsole}>
-              Deploy Your Gateway →
+              {t('landing.ctaDeploy')}
             </button>
             <button className="btn glass" style={{ height: 40, padding: '0 18px' }} onClick={() => onNav('models')}>
-              Explore Model Plaza (36+ Models · 40 Channels)
+              {t('landing.ctaPlaza')}
             </button>
           </div>
           <div className="hero-stats">
-            <div className="hero-stat"><span className="hero-stat-val">4 Native</span><span className="hero-stat-lbl">RelayKit Protocols</span></div>
-            <div className="hero-stat"><span className="hero-stat-val">AES-GCM</span><span className="hero-stat-lbl">Encrypted Secrets</span></div>
-            <div className="hero-stat"><span className="hero-stat-val">0 Drift</span><span className="hero-stat-lbl">Micro-USD Ledger</span></div>
+            <div className="hero-stat"><span className="hero-stat-val">{t('landing.stat1Val')}</span><span className="hero-stat-lbl">{t('landing.stat1Lbl')}</span></div>
+            <div className="hero-stat"><span className="hero-stat-val">{t('landing.stat2Val')}</span><span className="hero-stat-lbl">{t('landing.stat2Lbl')}</span></div>
+            <div className="hero-stat"><span className="hero-stat-val">{t('landing.stat3Val')}</span><span className="hero-stat-lbl">{t('landing.stat3Lbl')}</span></div>
           </div>
         </div>
 
@@ -115,12 +115,12 @@ export function LandingPage({
       </section>
 
       <section className="cap-grid">
-        {[
-          ['4 Native Protocols', 'Lossless forwarding & cross-protocol translation across Chat, Responses, Messages & Gemini.'],
-          ['Hardened Security', 'Argon2id passwords, SHA-256 keys, AES-256-GCM channel encryption, and TCP-dial SSRF guard.'],
-          ['Pre-First-Byte Failover', 'Exponential backoff cooldown with HRW sticky routing; active streams are never corrupted mid-flight.'],
-          ['Exact Cache Ledger', 'Integer micro-dollar prompt-cache read/write billing with atomic spend-cap reservations.'],
-        ].map(([title, desc]) => (
+        {([
+          [t('landing.cap1Title'), t('landing.cap1Desc')],
+          [t('landing.cap2Title'), t('landing.cap2Desc')],
+          [t('landing.cap3Title'), t('landing.cap3Desc')],
+          [t('landing.cap4Title'), t('landing.cap4Desc')],
+        ] as Array<[string, string]>).map(([title, desc]) => (
           <div key={title} className="kpi-card">
             <div style={{ fontSize: 15, fontWeight: 600 }}>{title}</div>
             <div style={{ fontSize: 13, color: 'var(--n-label-2)' }}>{desc}</div>

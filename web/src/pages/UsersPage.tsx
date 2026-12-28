@@ -1,14 +1,18 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { api, UserProfile } from '../api/client';
+import { useToast } from '../components/Toast';
+import { MessageKey, useI18n } from '../i18n';
 
-const GROUP_CARDS = [
-  { id: 'default', name: 'Default', mult: '1.00×', desc: 'Standard pay-as-you-go rate' },
-  { id: 'pro', name: 'Pro', mult: '0.90×', desc: '10% volume developer tier' },
-  { id: 'enterprise', name: 'Enterprise', mult: '0.80×', desc: '20% dedicated cluster tier' },
-  { id: 'vip', name: 'VIP', mult: '0.75×', desc: '25% strategic partner tier' },
+const GROUP_CARDS: Array<{ id: string; name: string; mult: string; descKey: MessageKey }> = [
+  { id: 'default', name: 'Default', mult: '1.00×', descKey: 'wallet.rate.default' },
+  { id: 'pro', name: 'Pro', mult: '0.90×', descKey: 'wallet.rate.pro' },
+  { id: 'enterprise', name: 'Enterprise', mult: '0.85×', descKey: 'wallet.rate.enterprise' },
+  { id: 'vip', name: 'VIP', mult: '0.75×', descKey: 'wallet.rate.vip' },
 ];
 
 export function UsersPage() {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [grantTarget, setGrantTarget] = useState<string | null>(null);
@@ -27,7 +31,7 @@ export function UsersPage() {
   const [okMsg, setOkMsg] = useState('');
 
   const load = () => {
-    api.users().then((r) => setUsers(r.items)).catch((e) => setErr(e.message));
+    api.users().then((r) => setUsers(r.items)).catch((e) => setErr(trErr(e.message)));
   };
   useEffect(() => { load(); }, []);
 
@@ -49,10 +53,14 @@ export function UsersPage() {
       setEmail('');
       setPassword('');
       setShowCreate(false);
-      setOkMsg(`Created user @${u.username} (${u.role}, ${u.tenant_group}).`);
+      const msg = t('users.toastCreated', { user: u.username, role: u.role, group: u.tenant_group });
+      setOkMsg(msg);
+      toast.success(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -66,10 +74,16 @@ export function UsersPage() {
         quota_usd: u.quota_usd,
         active: !u.active,
       });
-      setOkMsg(updated.active ? `Reactivated @${updated.username}.` : `Suspended @${updated.username}; all sessions & API keys immediately blocked.`);
+      const msg = updated.active
+        ? t('users.toastReactivated', { user: updated.username })
+        : t('users.toastSuspended', { user: updated.username });
+      setOkMsg(msg);
+      toast.info(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -79,10 +93,18 @@ export function UsersPage() {
     try {
       const res = await api.grantUserCredit(id, Number(grantAmount), grantRef || 'admin_credit_grant');
       setGrantTarget(null);
-      setOkMsg(`Granted +$${res.transaction.delta_usd.toFixed(2)} to @${res.user.username} (Balance: $${res.user.balance_usd.toFixed(2)}).`);
+      const msg = t('users.toastGranted', {
+        delta: res.transaction.delta_usd.toFixed(2),
+        user: res.user.username,
+        bal: res.user.balance_usd.toFixed(2),
+      });
+      setOkMsg(msg);
+      toast.success(msg);
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -90,11 +112,11 @@ export function UsersPage() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Users & Groups</h1>
-          <p className="page-desc">Tenant billing multipliers, role governance, instant suspension kill-switch, and credit grants.</p>
+          <h1 className="page-title">{t('nav.users')}</h1>
+          <p className="page-desc">{t('users.desc')}</p>
         </div>
         <button className="btn btn-primary" onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? 'Close Form' : '+ New User'}
+          {showCreate ? t('common.closeForm') : t('users.newUser')}
         </button>
       </div>
 
@@ -109,72 +131,72 @@ export function UsersPage() {
               <span className="pill-badge b-neutral mono">{g.mult}</span>
             </div>
             <span className="kpi-val">{users.filter((u) => u.tenant_group === g.id).length}</span>
-            <span className="kpi-sub">{g.desc}</span>
+            <span className="kpi-sub">{t(g.descKey)}</span>
           </div>
         ))}
       </div>
 
       {showCreate && (
         <form onSubmit={handleCreate} className="card card-body">
-          <h2 className="card-title" style={{ marginBottom: 14 }}>Create Workspace Account</h2>
+          <h2 className="card-title" style={{ marginBottom: 14 }}>{t('users.createTitle')}</h2>
           <div className="form-grid">
             <div className="field">
-              <label className="field-label">Username</label>
+              <label className="field-label">{t('auth.username')}</label>
               <input className="input" required minLength={3} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="alice" />
             </div>
             <div className="field">
-              <label className="field-label">Email</label>
+              <label className="field-label">{t('auth.email')}</label>
               <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="alice@company.dev" />
             </div>
             <div className="field">
-              <label className="field-label">Password (8+ chars, Argon2id)</label>
+              <label className="field-label">{t('auth.masterPassword')}</label>
               <input className="input" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Role</label>
+              <label className="field-label">{t('users.role')}</label>
               <select className="select-input" value={role} onChange={(e) => setRole(e.target.value)}>
-                <option value="developer">Developer</option>
-                <option value="admin">Admin</option>
-                <option value="root_admin">Root Admin</option>
+                <option value="developer">{t('users.roleDeveloper')}</option>
+                <option value="admin">{t('users.roleAdmin')}</option>
+                <option value="root_admin">{t('users.roleRoot')}</option>
               </select>
             </div>
             <div className="field">
-              <label className="field-label">Tenant Group</label>
+              <label className="field-label">{t('users.tenantGroup')}</label>
               <select className="select-input" value={group} onChange={(e) => setGroup(e.target.value)}>
                 <option value="default">Default (1.00×)</option>
                 <option value="pro">Pro (0.90×)</option>
-                <option value="enterprise">Enterprise (0.80×)</option>
+                <option value="enterprise">Enterprise (0.85×)</option>
                 <option value="vip">VIP (0.75×)</option>
               </select>
             </div>
             <div className="field">
-              <label className="field-label">Initial Credit / Monthly Quota (USD)</label>
+              <label className="field-label">{t('users.initCreditQuota')}</label>
               <div style={{ display: 'flex', gap: 8 }}>
-                <input className="input mono" type="number" min={0} step="1" value={initBal} onChange={(e) => setInitBal(e.target.value)} placeholder="Balance" style={{ width: '50%' }} />
-                <input className="input mono" type="number" min={0} step="1" value={quotaUSD} onChange={(e) => setQuotaUSD(e.target.value)} placeholder="Quota" style={{ width: '50%' }} />
+                <input className="input mono" type="number" min={0} step="1" value={initBal} onChange={(e) => setInitBal(e.target.value)} style={{ width: '50%' }} />
+                <input className="input mono" type="number" min={0} step="1" value={quotaUSD} onChange={(e) => setQuotaUSD(e.target.value)} style={{ width: '50%' }} />
               </div>
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
-            <button className="btn btn-primary" type="submit">Create Account</button>
+            <button className="btn btn-primary" type="submit">{t('users.createBtn')}</button>
           </div>
         </form>
       )}
 
       <div className="card">
         <div className="card-head">
-          <span className="card-title">Registered Accounts</span>
-          <span className="pill-badge b-neutral mono">{users.length} total</span>
+          <span className="card-title">{t('users.registeredTitle')}</span>
+          <span className="pill-badge b-neutral mono">{t('users.totalCount', { count: users.length })}</span>
         </div>
         <table className="data-table">
           <thead>
             <tr>
-              <th>Account</th>
-              <th>Role / Group</th>
-              <th>Balance / Spent</th>
-              <th>2FA</th>
-              <th>Active</th>
-              <th>Credit</th>
+              <th>{t('users.colAccount')}</th>
+              <th>{t('users.colRoleGroup')}</th>
+              <th>{t('users.colBalSpent')}</th>
+              <th>{t('users.col2fa')}</th>
+              <th>{t('users.colActive')}</th>
+              <th>{t('users.colCredit')}</th>
             </tr>
           </thead>
           <tbody>
@@ -192,17 +214,17 @@ export function UsersPage() {
                 </td>
                 <td className="mono">
                   <div style={{ fontWeight: 600 }}>${u.balance_usd.toFixed(2)}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>Spent ${u.spent_usd.toFixed(4)}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>{t('users.spentPrefix', { val: u.spent_usd.toFixed(4) })}</div>
                 </td>
                 <td>
                   <span className={`pill-badge ${u.totp_enabled ? 'b-ok' : 'b-neutral'}`}>
-                    {u.totp_enabled ? 'TOTP On' : 'Off'}
+                    {u.totp_enabled ? t('users.totpOn') : t('users.off')}
                   </span>
                 </td>
                 <td>
                   <button
                     className={`ios-switch ${u.active ? 'on' : ''}`}
-                    aria-label={`Toggle active for ${u.username}`}
+                    aria-label={u.username}
                     onClick={() => toggleActive(u)}
                   />
                 </td>
@@ -211,11 +233,11 @@ export function UsersPage() {
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                       <input className="input mono" type="number" min={1} style={{ width: 76, height: 28 }} value={grantAmount} onChange={(e) => setGrantAmount(e.target.value)} />
                       <input className="input" style={{ width: 110, height: 28 }} value={grantRef} onChange={(e) => setGrantRef(e.target.value)} placeholder="ref" />
-                      <button className="btn btn-sm btn-primary" onClick={() => handleGrant(u.id)}>Add</button>
+                      <button className="btn btn-sm btn-primary" onClick={() => handleGrant(u.id)}>{t('common.add')}</button>
                       <button className="btn btn-sm" onClick={() => setGrantTarget(null)}>×</button>
                     </div>
                   ) : (
-                    <button className="btn btn-sm" onClick={() => setGrantTarget(u.id)}>+ Credit</button>
+                    <button className="btn btn-sm" onClick={() => setGrantTarget(u.id)}>{t('users.creditBtn')}</button>
                   )}
                 </td>
               </tr>

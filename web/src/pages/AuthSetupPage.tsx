@@ -1,6 +1,9 @@
 import { FormEvent, useState } from 'react';
 import { api, ApiError, SetupStatus, UserProfile } from '../api/client';
 import { NornMark } from '../components/Atmosphere';
+import { LocaleSwitcher } from '../components/LocaleSwitcher';
+import { useToast } from '../components/Toast';
+import { useI18n } from '../i18n';
 
 export function AuthSetupPage({
   setupInfo,
@@ -8,9 +11,11 @@ export function AuthSetupPage({
   onBackLanding,
 }: {
   setupInfo: SetupStatus;
-  onAuthenticated: (u: UserProfile) => void;
+  onAuthenticated: (u: UserProfile, isSetup?: boolean) => void;
   onBackLanding: () => void;
 }) {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const initialized = setupInfo.initialized;
   const [tab, setTab] = useState<'login' | 'register'>('login');
   const [login, setLogin] = useState('');
@@ -37,7 +42,7 @@ export function AuthSetupPage({
           site_name: siteName,
           public_origin: window.location.origin,
         });
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, true);
       } else if (tab === 'register') {
         const res = await api.register({
           username,
@@ -45,17 +50,21 @@ export function AuthSetupPage({
           password,
           ...(inviteCode.trim() ? { invite_code: inviteCode.trim() } : {}),
         });
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, false);
       } else {
         const res = await api.login(login, password, totpRequired ? totpCode.trim() : undefined);
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, false);
       }
     } catch (ex) {
       if (ex instanceof ApiError && ex.totpRequired) {
         setTotpRequired(true);
-        setErr('Enter the 6-digit code from your authenticator app to complete sign-in.');
+        const msg = t('auth.totpPrompt');
+        setErr(msg);
+        toast.info(msg);
       } else {
-        setErr((ex as Error).message);
+        const msg = trErr((ex as Error).message);
+        setErr(msg);
+        toast.error(msg);
       }
     } finally {
       setBusy(false);
@@ -63,7 +72,11 @@ export function AuthSetupPage({
   };
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+    <div style={{ minHeight: '100vh', position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <div style={{ position: 'fixed', top: 18, right: 20, zIndex: 40 }}>
+        <LocaleSwitcher />
+      </div>
+
       <form
         onSubmit={handleSubmit}
         className="glass glass-thick"
@@ -73,21 +86,21 @@ export function AuthSetupPage({
           <NornMark />
           <h1 style={{ fontSize: 22, fontWeight: 700 }}>
             {!initialized
-              ? 'Initialize Norn API'
+              ? t('auth.initTitle')
               : tab === 'register'
-              ? 'Create Developer Account'
+              ? t('auth.registerTitle')
               : totpRequired
-              ? 'Two-Factor Verification'
-              : `Sign in to ${setupInfo.site_name || 'Norn API'}`}
+              ? t('auth.totpTitle')
+              : t('auth.signInTitle', { site: setupInfo.site_name || 'Norn API' })}
           </h1>
           <p style={{ fontSize: 13, color: 'var(--n-label-2)' }}>
             {!initialized
-              ? 'Create the one-time root administrator account. This setup locks permanently once completed.'
+              ? t('auth.initDesc')
               : tab === 'register'
-              ? 'Register for prepaid API access and instant key management.'
+              ? t('auth.registerDesc')
               : totpRequired
-              ? 'This account is protected by RFC 6238 TOTP.'
-              : 'Authenticate with your administrator or developer account.'}
+              ? t('auth.totpDesc')
+              : t('auth.signInDesc')}
           </p>
         </div>
 
@@ -95,10 +108,10 @@ export function AuthSetupPage({
           <div style={{ display: 'flex', justifyContent: 'center' }}>
             <div className="segmented">
               <button type="button" className={`seg-btn ${tab === 'login' ? 'active' : ''}`} onClick={() => { setTab('login'); setErr(''); }}>
-                Sign In
+                {t('auth.tabSignIn')}
               </button>
               <button type="button" className={`seg-btn ${tab === 'register' ? 'active' : ''}`} onClick={() => { setTab('register'); setErr(''); }}>
-                Create Account
+                {t('auth.tabRegister')}
               </button>
             </div>
           </div>
@@ -109,39 +122,39 @@ export function AuthSetupPage({
         {!initialized ? (
           <>
             <div className="field">
-              <label className="field-label">Workspace Name</label>
+              <label className="field-label">{t('auth.workspaceName')}</label>
               <input className="input" required value={siteName} onChange={(e) => setSiteName(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Root Username</label>
+              <label className="field-label">{t('auth.rootUsername')}</label>
               <input className="input" required minLength={3} value={username} onChange={(e) => setUsername(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Admin Email</label>
+              <label className="field-label">{t('auth.adminEmail')}</label>
               <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Master Password (8+ chars, Argon2id)</label>
+              <label className="field-label">{t('auth.masterPassword')}</label>
               <input className="input" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
           </>
         ) : tab === 'register' ? (
           <>
             <div className="field">
-              <label className="field-label">Username</label>
+              <label className="field-label">{t('auth.username')}</label>
               <input className="input" required minLength={3} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="developer" />
             </div>
             <div className="field">
-              <label className="field-label">Email</label>
+              <label className="field-label">{t('auth.email')}</label>
               <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.dev" />
             </div>
             <div className="field">
-              <label className="field-label">Password (8+ chars)</label>
+              <label className="field-label">{t('auth.password8')}</label>
               <input className="input" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
             <div className="field">
               <label className="field-label">
-                Invite Code {setupInfo.require_invite_code ? '(Required)' : '(Optional)'}
+                {t('auth.inviteCode')} {setupInfo.require_invite_code ? t('auth.required') : t('auth.optional')}
               </label>
               <input
                 className="input mono"
@@ -155,16 +168,16 @@ export function AuthSetupPage({
         ) : (
           <>
             <div className="field">
-              <label className="field-label">Username or Email</label>
+              <label className="field-label">{t('auth.loginLabel')}</label>
               <input className="input" required value={login} onChange={(e) => setLogin(e.target.value)} placeholder="admin@norn.dev" />
             </div>
             <div className="field">
-              <label className="field-label">Password</label>
+              <label className="field-label">{t('auth.password')}</label>
               <input className="input" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
             {totpRequired && (
               <div className="field">
-                <label className="field-label">6-Digit Authenticator Code</label>
+                <label className="field-label">{t('auth.totpCode')}</label>
                 <input
                   className="input mono"
                   required
@@ -181,19 +194,19 @@ export function AuthSetupPage({
 
         <button className="btn btn-primary" type="submit" disabled={busy} style={{ width: '100%', height: 38 }}>
           {busy
-            ? 'Authenticating...'
+            ? t('auth.authenticating')
             : !initialized
-            ? 'Create Root Account'
+            ? t('auth.createRootBtn')
             : tab === 'register'
-            ? 'Create Account'
+            ? t('auth.createAccountBtn')
             : totpRequired
-            ? 'Verify Code'
-            : 'Continue to Console'}
+            ? t('auth.verifyCodeBtn')
+            : t('auth.continueConsole')}
         </button>
 
         {initialized && setupInfo.oauth_providers && setupInfo.oauth_providers.length > 0 && !totpRequired && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '0.5px solid var(--n-sep)' }}>
-            <div style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--n-label-3)' }}>Or continue with SSO (PKCE S256)</div>
+            <div style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--n-label-3)' }}>{t('auth.orSSO')}</div>
             {setupInfo.oauth_providers.map((p) => (
               <a
                 key={p.id}
@@ -201,7 +214,7 @@ export function AuthSetupPage({
                 href={`/api/v1/auth/oauth/${p.id}/start`}
                 style={{ width: '100%', textDecoration: 'none', height: 36 }}
               >
-                Continue with {p.label}
+                {t('auth.continueWith', { provider: p.label })}
               </a>
             ))}
           </div>
@@ -210,7 +223,7 @@ export function AuthSetupPage({
         <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--n-label-3)' }}>
           Argon2id · RFC 6238 TOTP · HttpOnly Session ·{' '}
           <button type="button" onClick={onBackLanding} style={{ border: 'none', background: 'none', color: 'var(--n-label)', fontWeight: 600, cursor: 'pointer' }}>
-            Public Portal
+            {t('common.publicPortal')}
           </button>
         </div>
       </form>

@@ -1,7 +1,21 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { api, Channel, ProviderCategory, ProviderPreset } from '../api/client';
+import { useToast } from '../components/Toast';
+import { MessageKey, useI18n } from '../i18n';
+
+const CAT_KEYS: Record<string, MessageKey> = {
+  all: 'cat.all',
+  global: 'cat.global',
+  china: 'cat.china',
+  cloud: 'cat.cloud',
+  inference: 'cat.inference',
+  coding_relay: 'cat.coding_relay',
+  self_hosted: 'cat.self_hosted',
+};
 
 export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: string }) {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const [items, setItems] = useState<Channel[]>([]);
   const [providers, setProviders] = useState<ProviderPreset[]>([]);
   const [categories, setCategories] = useState<ProviderCategory[]>([]);
@@ -30,8 +44,17 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
   const [priority, setPriority] = useState(10);
   const [weight, setWeight] = useState(100);
 
+  const catLabel = (id: string, fallback: string) => (CAT_KEYS[id] ? t(CAT_KEYS[id]) : fallback);
+  const statusLabel = (st: string, detail?: string) => {
+    const low = (detail || st || '').toLowerCase();
+    if (low === 'healthy') return t('common.healthy');
+    if (low === 'degraded') return t('common.degraded');
+    if (low === 'disabled') return t('common.disabled');
+    return detail || st;
+  };
+
   const load = () => {
-    api.channels().then((r) => setItems(r.items)).catch((e) => setErr(e.message));
+    api.channels().then((r) => setItems(r.items)).catch((e) => setErr(trErr(e.message)));
   };
 
   useEffect(() => {
@@ -110,7 +133,9 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
           priority,
           weight,
         });
-        setOkMsg(`Created upstream channel "${name}" (${provider}).`);
+        const msg = t('channels.toastCreated', { name, provider });
+        setOkMsg(msg);
+        toast.success(msg);
       } else {
         const existing = items.find((c) => c.id === editId);
         await api.updateChannel(editId, {
@@ -125,13 +150,17 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
           priority,
           weight,
         });
-        setOkMsg(`Updated channel "${name}".`);
+        const msg = t('channels.toastUpdated', { name });
+        setOkMsg(msg);
+        toast.success(msg);
       }
       setApiKey('');
       setFormMode('none');
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -140,8 +169,17 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
     try {
       const updated = await api.probeChannel(id);
       setItems((prev) => prev.map((c) => (c.id === id ? updated : c)));
+      toast.info(
+        t('channels.toastProbedOne', {
+          name: updated.name,
+          status: statusLabel(updated.status, updated.status_detail),
+          ttft: updated.median_ttft_ms,
+        }),
+      );
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setProbing((p) => ({ ...p, [id]: false }));
     }
@@ -154,18 +192,41 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
     try {
       const res = await api.probeAllChannels();
       setItems(res.items);
-      setOkMsg(`Probed ${res.probed} active channel(s).`);
+      const msg = t('channels.toastProbedAll', { count: res.probed });
+      setOkMsg(msg);
+      toast.success(msg);
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     } finally {
       setProbingAll(false);
     }
   };
 
   const toggleDisable = async (ch: Channel) => {
-    const nextStatus = ch.status === 'disabled' ? 'healthy' : 'disabled';
-    await api.updateChannel(ch.id, { ...ch, status: nextStatus, api_key: '' });
-    load();
+    try {
+      const nextStatus = ch.status === 'disabled' ? 'healthy' : 'disabled';
+      await api.updateChannel(ch.id, { ...ch, status: nextStatus, api_key: '' });
+      toast.info(t('channels.toastUpdated', { name: ch.name }));
+      load();
+    } catch (ex) {
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
+    }
+  };
+
+  const removeChannel = async (ch: Channel) => {
+    try {
+      await api.deleteChannel(ch.id);
+      toast.info(t('channels.toastDeleted', { name: ch.name }));
+      load();
+    } catch (ex) {
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
+    }
   };
 
   const filteredProviders = useMemo(() => {
@@ -204,39 +265,37 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">All Channels &amp; Routing</h1>
-          <p className="page-desc">
-            Connect {providers.length || 40} curated AI providers &amp; relays with AES-256-GCM credential encryption, SSRF protection, and load-aware HRW routing.
-          </p>
+          <h1 className="page-title">{t('nav.channelsTitle')}</h1>
+          <p className="page-desc">{t('channels.desc', { count: providers.length || 40 })}</p>
         </div>
         <div className="head-actions">
           <button className="btn" disabled={probingAll} onClick={probeAll}>
-            {probingAll ? 'Probing All...' : 'Probe All'}
+            {probingAll ? t('channels.probingAll') : t('channels.probeAll')}
           </button>
           <button className="btn btn-primary" onClick={() => (formMode === 'none' ? openCreate() : setFormMode('none'))}>
-            {formMode === 'none' ? '+ Add Channel' : 'Close Form'}
+            {formMode === 'none' ? t('channels.addChannel') : t('common.closeForm')}
           </button>
         </div>
       </div>
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <span className="kpi-label">Configured Channels</span>
+          <span className="kpi-label">{t('channels.kpiConfigured')}</span>
           <span className="kpi-val">{items.length}</span>
-          <span className="kpi-sub">O(1) compiled route index</span>
+          <span className="kpi-sub">{t('channels.kpiConfiguredSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Healthy Upstreams</span>
+          <span className="kpi-label">{t('channels.kpiHealthy')}</span>
           <span className="kpi-val" style={{ color: 'var(--n-green)' }}>{healthyCount}</span>
-          <span className="kpi-sub">{degradedCount} degraded · {disabledCount} disabled</span>
+          <span className="kpi-sub">{t('channels.kpiHealthySub', { degraded: degradedCount, disabled: disabledCount })}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Supported Providers</span>
+          <span className="kpi-label">{t('channels.kpiProviders')}</span>
           <span className="kpi-val">{providers.length || 40}</span>
-          <span className="kpi-sub">Global · China · Cloud · Relays · Local</span>
+          <span className="kpi-sub">{t('plaza.kpiProvidersSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Native Protocols</span>
+          <span className="kpi-label">{t('channels.kpiProtocols')}</span>
           <span className="kpi-val">4</span>
           <span className="kpi-sub">Chat · Responses · Messages · Gemini</span>
         </div>
@@ -248,9 +307,15 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
       {formMode !== 'none' && (
         <form onSubmit={submitForm} className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <strong>{formMode === 'create' ? '1. Pick an Upstream Provider Preset (40 Supported)' : `Edit Channel: ${name}`}</strong>
+            <strong>
+              {formMode === 'create'
+                ? t('channels.step1', { count: providers.length || 40 })
+                : t('channels.editTitle', { name })}
+            </strong>
             {selectedPreset && (
-              <span className="pill-badge b-ok mono">Selected: {selectedPreset.name} ({selectedPreset.protocol})</span>
+              <span className="pill-badge b-ok mono">
+                {t('channels.selectedPreset', { name: selectedPreset.name, proto: selectedPreset.protocol })}
+              </span>
             )}
           </div>
 
@@ -261,12 +326,12 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
                   className="input plaza-search"
                   value={provSearch}
                   onChange={(e) => setProvSearch(e.target.value)}
-                  placeholder="Quick search provider (OpenAI, Anthropic, DeepSeek, Qwen, GLM, Kimi, Azure, Ollama...)"
+                  placeholder={t('channels.searchPresets')}
                 />
                 <div className="vendor-rail">
                   {categories.map((c) => (
                     <button type="button" key={c.id} className={`vendor-pill ${provCat === c.id ? 'active' : ''}`} onClick={() => setProvCat(c.id)}>
-                      {c.label}
+                      {catLabel(c.id, c.label)}
                     </button>
                   ))}
                 </div>
@@ -302,20 +367,20 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
                 <strong>{selectedPreset.name}</strong>: {selectedPreset.description}
               </span>
               <span className="mono" style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>
-                Auth: {selectedPreset.auth_header}
-                {selectedPreset.requires_private_cidr ? ' · Requires NORN_ALLOW_PRIVATE_UPSTREAMS' : ''}
+                {t('channels.authPrefix')}: {selectedPreset.auth_header}
+                {selectedPreset.requires_private_cidr ? ` · ${t('channels.privateCidrNote')}` : ''}
               </span>
             </div>
           )}
 
-          <strong>{formMode === 'create' ? '2. Channel Credentials & Routing Rules' : 'Channel Configuration'}</strong>
+          <strong>{formMode === 'create' ? t('channels.step2') : t('channels.configTitle')}</strong>
           <div className="form-grid">
             <div className="field">
-              <label className="field-label">Channel Name</label>
+              <label className="field-label">{t('channels.name')}</label>
               <input className="input" required value={name} onChange={(e) => setName(e.target.value)} placeholder="deepseek-primary" />
             </div>
             <div className="field">
-              <label className="field-label">Provider ID &amp; Native Protocol</label>
+              <label className="field-label">{t('channels.providerProto')}</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input className="input mono" required value={provider} onChange={(e) => setProvider(e.target.value)} style={{ width: '44%' }} placeholder="deepseek" />
                 <select className="select-input" value={protocol} onChange={(e) => setProtocol(e.target.value)} style={{ width: '56%' }}>
@@ -327,35 +392,42 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
               </div>
             </div>
             <div className="field">
-              <label className="field-label">Base URL</label>
+              <label className="field-label">{t('channels.baseUrl')}</label>
               <input className="input mono" required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
             </div>
             <div className="field">
               <label className="field-label">
-                {formMode === 'create' ? 'Upstream API Key (AES-256-GCM encrypted)' : 'New API Key (leave blank to preserve existing)'}
+                {formMode === 'create' ? t('channels.apiKeyCreate') : t('channels.apiKeyEdit')}
               </label>
-              <input className="input mono" type="password" required={formMode === 'create'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={formMode === 'edit' ? '•••••••• (unchanged)' : 'sk-...'} />
+              <input
+                className="input mono"
+                type="password"
+                required={formMode === 'create'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={formMode === 'edit' ? t('channels.apiKeyUnchanged') : 'sk-...'}
+              />
             </div>
             <div className="field">
-              <label className="field-label">Model Patterns (comma-separated, supports *)</label>
+              <label className="field-label">{t('channels.modelPatterns')}</label>
               <input className="input mono" value={models} onChange={(e) => setModels(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Tenant Groups</label>
+              <label className="field-label">{t('channels.tenantGroups')}</label>
               <input className="input mono" value={groups} onChange={(e) => setGroups(e.target.value)} />
             </div>
             <div className="field">
-              <label className="field-label">Priority (higher routes first)</label>
+              <label className="field-label">{t('channels.priority')}</label>
               <input className="input mono" type="number" value={priority} onChange={(e) => setPriority(Number(e.target.value))} />
             </div>
             <div className="field">
-              <label className="field-label">Weight (HRW traffic share)</label>
+              <label className="field-label">{t('channels.weight')}</label>
               <input className="input mono" type="number" min={1} value={weight} onChange={(e) => setWeight(Number(e.target.value))} />
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setFormMode('none')}>Cancel</button>
-            <button className="btn btn-primary" type="submit">{formMode === 'create' ? 'Save Channel' : 'Update Channel'}</button>
+            <button type="button" className="btn" onClick={() => setFormMode('none')}>{t('common.cancel')}</button>
+            <button className="btn btn-primary" type="submit">{formMode === 'create' ? t('channels.saveChannel') : t('channels.updateChannel')}</button>
           </div>
         </form>
       )}
@@ -365,31 +437,42 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
           className="input plaza-search"
           value={filterQuery}
           onChange={(e) => setFilterQuery(e.target.value)}
-          placeholder="Filter configured channels by name, provider, model..."
+          placeholder={t('channels.filterPlaceholder')}
         />
         <div className="segmented">
           {(['all', 'healthy', 'degraded', 'disabled'] as const).map((st) => (
             <button key={st} className={`seg-btn ${filterStatus === st ? 'active' : ''}`} onClick={() => setFilterStatus(st)}>
-              {st === 'all' ? `All (${items.length})` : st.charAt(0).toUpperCase() + st.slice(1)}
+              {st === 'all' ? `${t('common.all')} (${items.length})` : statusLabel(st)}
             </button>
           ))}
         </div>
       </div>
 
       <div className="card">
-        <table className="data-table">
-          <thead><tr><th>Channel</th><th>Provider</th><th>Key</th><th>Models</th><th>Status</th><th>P / W</th><th>TTFT</th><th>Actions</th></tr></thead>
+        <table className="data-table channels-table">
+          <thead>
+            <tr>
+              <th>{t('common.channel')}</th>
+              <th>{t('common.provider')}</th>
+              <th>{t('channels.keyCol')}</th>
+              <th>{t('common.models')}</th>
+              <th>{t('common.status')}</th>
+              <th>P / W</th>
+              <th>TTFT</th>
+              <th>{t('common.actions')}</th>
+            </tr>
+          </thead>
           <tbody>
             {filteredChannels.length === 0 ? (
               <tr>
                 <td colSpan={8} style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--n-label-2)' }}>
-                  No upstream channels configured yet. Click <strong>+ Add Channel</strong> to pick from 40 built-in provider presets.
+                  {t('channels.empty')}
                 </td>
               </tr>
             ) : (
               filteredChannels.map((r) => (
                 <tr key={r.id}>
-                  <td style={{ maxWidth: 210 }}>
+                  <td style={{ maxWidth: 176 }}>
                     <div style={{ fontWeight: 600 }}>{r.name}</div>
                     <div className="mono" style={{ fontSize: 11, color: 'var(--n-label-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.base_url}</div>
                   </td>
@@ -397,17 +480,21 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
                     <span className="pill-badge b-neutral mono">{r.provider}</span>
                     <div className="mono" style={{ fontSize: 10.5, color: 'var(--n-label-3)', marginTop: 3 }}>{r.protocol.replace('_messages', '').replace('_native', '')}</div>
                   </td>
-                  <td className="mono" style={{ fontSize: 12, color: 'var(--n-label-2)', whiteSpace: 'nowrap' }}>{r.key_hint}</td>
-                  <td className="mono" style={{ fontSize: 12, maxWidth: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.models.join(', ')}>{r.models.join(', ')}</td>
-                  <td style={{ whiteSpace: 'nowrap' }}><span className={`pill-badge ${r.status === 'healthy' ? 'b-ok' : r.status === 'degraded' ? 'b-warn' : 'b-neutral'}`}>{r.status_detail}</span></td>
+                  <td className="mono" style={{ fontSize: 11.5, color: 'var(--n-label-2)', whiteSpace: 'nowrap' }}>{r.key_hint}</td>
+                  <td className="mono" style={{ fontSize: 11.5, maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.models.join(', ')}>{r.models.join(', ')}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className={`pill-badge ${r.status === 'healthy' ? 'b-ok' : r.status === 'degraded' ? 'b-warn' : 'b-neutral'}`}>
+                      {statusLabel(r.status, r.status_detail)}
+                    </span>
+                  </td>
                   <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>P{r.priority} · W{r.weight}</td>
                   <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{r.median_ttft_ms} ms</td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     <div style={{ display: 'inline-flex', gap: 5 }}>
-                      <button className="btn btn-sm" disabled={probing[r.id]} onClick={() => probe(r.id)}>{probing[r.id] ? '...' : 'Test'}</button>
-                      <button className="btn btn-sm" onClick={() => openEdit(r)}>Edit</button>
-                      <button className="btn btn-sm" onClick={() => toggleDisable(r)}>{r.status === 'disabled' ? 'Enable' : 'Disable'}</button>
-                      <button className="btn btn-sm" onClick={async () => { await api.deleteChannel(r.id); load(); }}>Delete</button>
+                      <button className="btn btn-sm" disabled={probing[r.id]} onClick={() => probe(r.id)}>{probing[r.id] ? '...' : t('common.test')}</button>
+                      <button className="btn btn-sm" onClick={() => openEdit(r)}>{t('common.edit')}</button>
+                      <button className="btn btn-sm" onClick={() => toggleDisable(r)}>{r.status === 'disabled' ? t('common.enable') : t('common.disable')}</button>
+                      <button className="btn btn-sm" onClick={() => removeChannel(r)}>{t('common.delete')}</button>
                     </div>
                   </td>
                 </tr>

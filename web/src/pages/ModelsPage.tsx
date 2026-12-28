@@ -1,9 +1,33 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { api, PlazaModelItem, PlazaResponse, ProviderPreset } from '../api/client';
 import { NornMark } from '../components/Atmosphere';
+import { LocaleSwitcher } from '../components/LocaleSwitcher';
 import { ScreenId } from '../components/Shell';
+import { useToast } from '../components/Toast';
+import { MessageKey, useI18n } from '../i18n';
 
-const CAPABILITY_FILTERS = ['All', 'Reasoning', 'Vision', 'Tools', 'Coding', 'Cache', 'Embeddings', 'Search'];
+const CAPABILITY_FILTERS = ['All', 'Reasoning', 'Vision', 'Tools', 'Coding', 'Cache', 'Embeddings', 'Search'] as const;
+
+const CAP_KEYS: Record<string, MessageKey> = {
+  All: 'cap.All',
+  Reasoning: 'cap.Reasoning',
+  Vision: 'cap.Vision',
+  Tools: 'cap.Tools',
+  Coding: 'cap.Coding',
+  Cache: 'cap.Cache',
+  Embeddings: 'cap.Embeddings',
+  Search: 'cap.Search',
+};
+
+const CAT_KEYS: Record<string, MessageKey> = {
+  all: 'cat.all',
+  global: 'cat.global',
+  china: 'cat.china',
+  cloud: 'cat.cloud',
+  inference: 'cat.inference',
+  coding_relay: 'cat.coding_relay',
+  self_hosted: 'cat.self_hosted',
+};
 
 const VENDOR_ACCENTS: Record<string, string> = {
   Anthropic: '#d97757',
@@ -89,6 +113,8 @@ export function ModelsPage({
   onNav?: (s: ScreenId) => void;
   onToggleMode?: () => void;
 }) {
+  const { t, trErr } = useI18n();
+  const toast = useToast();
   const [plaza, setPlaza] = useState<PlazaResponse | null>(null);
   const [tab, setTab] = useState<'models' | 'providers'>('models');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
@@ -116,6 +142,14 @@ export function ModelsPage({
   const [mCaps, setMCaps] = useState('Tools, Vision');
   const [mProtos, setMProtos] = useState('OpenAI Chat');
 
+  const capLabel = (c: string) => (CAP_KEYS[c] ? t(CAP_KEYS[c]) : c);
+  const catLabel = (id: string, fallback: string) => (CAT_KEYS[id] ? t(CAT_KEYS[id]) : fallback);
+  const groupLabel = (id: string, fallback: string) => {
+    if (id === 'default') return t('plaza.group.default');
+    if (id === 'enterprise') return t('plaza.group.enterprise');
+    return fallback;
+  };
+
   const load = () => {
     api.plaza()
       .then((res) => {
@@ -125,15 +159,15 @@ export function ModelsPage({
           return res.models.find((m) => m.routed)?.id || res.models[0]?.id || '';
         });
       })
-      .catch((e) => setErr(e.message));
+      .catch((e) => setErr(trErr(e.message)));
   };
   useEffect(() => { load(); }, []);
 
   const models = plaza?.models || [];
   const vendors = plaza?.vendors || [];
   const groups = plaza?.groups || [
-    { id: 'default', label: 'Standard (1.0×)', multiplier: 1.0 },
-    { id: 'enterprise', label: 'Enterprise (0.85×)', multiplier: 0.85 },
+    { id: 'default', label: t('plaza.group.default'), multiplier: 1.0 },
+    { id: 'enterprise', label: t('plaza.group.enterprise'), multiplier: 0.85 },
   ];
   const activeMult = groups.find((g) => g.id === groupId)?.multiplier ?? 1.0;
 
@@ -192,6 +226,7 @@ export function ModelsPage({
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedKey(key);
+    toast.success(t('common.copiedToast'), 2200);
     window.setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1600);
   };
 
@@ -243,16 +278,22 @@ export function ModelsPage({
       if (showForm === 'create') {
         const created = await api.createModel({ id: mId.trim(), ...payload });
         setSelId(created.id);
-        setOkMsg(`Added model ${created.id} to Model Plaza.`);
+        const msg = t('plaza.toastCreated', { id: created.id });
+        setOkMsg(msg);
+        toast.success(msg);
       } else {
         const updated = await api.updateModel(mId, payload);
         setSelId(updated.id);
-        setOkMsg(`Updated pricing for ${updated.id}.`);
+        const msg = t('plaza.toastUpdated', { id: updated.id });
+        setOkMsg(msg);
+        toast.success(msg);
       }
       setShowForm('none');
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -261,11 +302,15 @@ export function ModelsPage({
     setOkMsg('');
     try {
       await api.deleteModel(id);
-      setOkMsg(`Deleted model ${id}.`);
+      const msg = t('plaza.toastDeleted', { id });
+      setOkMsg(msg);
+      toast.info(msg);
       if (selId === id) setSelId('');
       load();
     } catch (ex) {
-      setErr((ex as Error).message);
+      const msg = trErr((ex as Error).message);
+      setErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -286,7 +331,7 @@ export function ModelsPage({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 'auto', paddingTop: 4 }}>
         <span className="mono" style={{ fontSize: 11, color: 'var(--n-label-3)' }}>{p.default_models.slice(0, 2).join(', ')}</span>
         {isAdmin && onConfigureProvider && (
-          <button className="btn btn-sm" onClick={() => onConfigureProvider(p.id)}>Connect →</button>
+          <button className="btn btn-sm" onClick={() => onConfigureProvider(p.id)}>{t('plaza.connect')}</button>
         )}
       </div>
     </div>
@@ -296,23 +341,27 @@ export function ModelsPage({
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Model Plaza & Channels</h1>
+          <h1 className="page-title">{t('plaza.title')}</h1>
           <p className="page-desc">
-            Explore {models.length} flagship models across {vendors.length} vendors &amp; {plaza?.providers.length || 40} supported upstream channels with live micro-USD pricing.
+            {t('plaza.desc', {
+              models: models.length,
+              vendors: vendors.length,
+              providers: plaza?.providers.length || 40,
+            })}
           </p>
         </div>
         <div className="head-actions">
           <div className="segmented">
             <button className={`seg-btn ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>
-              Model Plaza ({models.length})
+              {t('plaza.tabModels', { count: models.length })}
             </button>
             <button className={`seg-btn ${tab === 'providers' ? 'active' : ''}`} onClick={() => setTab('providers')}>
-              All Channels ({plaza?.providers.length || 40})
+              {t('plaza.tabProviders', { count: plaza?.providers.length || 40 })}
             </button>
           </div>
           {isAdmin && tab === 'models' && (
             <button className="btn btn-primary" onClick={() => (showForm === 'none' ? openCreate() : setShowForm('none'))}>
-              {showForm === 'none' ? '+ Add Model' : 'Cancel'}
+              {showForm === 'none' ? t('plaza.addModel') : t('common.cancel')}
             </button>
           )}
         </div>
@@ -320,26 +369,26 @@ export function ModelsPage({
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <span className="kpi-label">Catalog Models</span>
+          <span className="kpi-label">{t('plaza.kpiModels')}</span>
           <span className="kpi-val">{models.length}</span>
-          <span className="kpi-sub">Across {vendors.length} AI vendors</span>
+          <span className="kpi-sub">{t('plaza.kpiVendorsSub', { count: vendors.length })}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Live Routed Models</span>
+          <span className="kpi-label">{t('plaza.kpiRouted')}</span>
           <span className="kpi-val" style={{ color: (plaza?.routed_total || 0) > 0 ? 'var(--n-green)' : undefined }}>
             {plaza?.routed_total || 0}
           </span>
-          <span className="kpi-sub">Backed by healthy channels</span>
+          <span className="kpi-sub">{t('plaza.kpiRoutedSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Supported Channels</span>
+          <span className="kpi-label">{t('plaza.kpiProviders')}</span>
           <span className="kpi-val">{plaza?.providers.length || 40}</span>
-          <span className="kpi-sub">Global · China · Cloud · Local</span>
+          <span className="kpi-sub">{t('plaza.kpiProvidersSub')}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Prompt-Cache Billing</span>
+          <span className="kpi-label">{t('plaza.kpiCache')}</span>
           <span className="kpi-val">{cacheCapableCount}</span>
-          <span className="kpi-sub">Up to 90% cache-read savings</span>
+          <span className="kpi-sub">{t('plaza.kpiCacheSub')}</span>
         </div>
       </div>
 
@@ -348,42 +397,42 @@ export function ModelsPage({
 
       {isAdmin && showForm !== 'none' && tab === 'models' && (
         <form onSubmit={submitForm} className="card card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <strong>{showForm === 'create' ? 'Add Custom Model & Pricing' : `Edit Pricing: ${mId}`}</strong>
+          <strong>{showForm === 'create' ? t('plaza.formCreateTitle') : t('plaza.formEditTitle', { id: mId })}</strong>
           <div className="form-grid">
             <div className="field">
-              <label className="field-label">Model ID</label>
+              <label className="field-label">{t('plaza.modelId')}</label>
               <input className="input mono" required disabled={showForm === 'edit'} value={mId} onChange={(e) => setMId(e.target.value)} placeholder="qwen3-coder-32b" />
             </div>
             <div className="field">
-              <label className="field-label">Vendor / Provider</label>
+              <label className="field-label">{t('plaza.vendorProvider')}</label>
               <input className="input" required value={mProv} onChange={(e) => setMProv(e.target.value)} placeholder="Alibaba / DeepSeek / Custom" />
             </div>
             <div className="field">
-              <label className="field-label">Input / Output ($ per 1M tokens)</label>
+              <label className="field-label">{t('plaza.inOutPrice')}</label>
               <div style={{ display: 'flex', gap: 8 }}>
-                <input className="input mono" type="number" step="0.001" min={0} value={mIn} onChange={(e) => setMIn(e.target.value)} style={{ width: '50%' }} placeholder="Input" />
-                <input className="input mono" type="number" step="0.001" min={0} value={mOut} onChange={(e) => setMOut(e.target.value)} style={{ width: '50%' }} placeholder="Output" />
+                <input className="input mono" type="number" step="0.001" min={0} value={mIn} onChange={(e) => setMIn(e.target.value)} style={{ width: '50%' }} placeholder={t('plaza.input1M')} />
+                <input className="input mono" type="number" step="0.001" min={0} value={mOut} onChange={(e) => setMOut(e.target.value)} style={{ width: '50%' }} placeholder={t('plaza.output1M')} />
               </div>
             </div>
             <div className="field">
-              <label className="field-label">Cache Read / Cache Write ($ per 1M)</label>
+              <label className="field-label">{t('plaza.cachePrice')}</label>
               <div style={{ display: 'flex', gap: 8 }}>
-                <input className="input mono" type="number" step="0.001" min={0} value={mCR} onChange={(e) => setMCR(e.target.value)} style={{ width: '50%' }} placeholder="Read" />
-                <input className="input mono" type="number" step="0.001" min={0} value={mCW} onChange={(e) => setMCW(e.target.value)} style={{ width: '50%' }} placeholder="Write" />
+                <input className="input mono" type="number" step="0.001" min={0} value={mCR} onChange={(e) => setMCR(e.target.value)} style={{ width: '50%' }} placeholder={t('plaza.cacheRead')} />
+                <input className="input mono" type="number" step="0.001" min={0} value={mCW} onChange={(e) => setMCW(e.target.value)} style={{ width: '50%' }} placeholder={t('plaza.cacheWrite')} />
               </div>
             </div>
             <div className="field">
-              <label className="field-label">Context Window</label>
+              <label className="field-label">{t('plaza.contextWindow')}</label>
               <input className="input mono" value={mCtx} onChange={(e) => setMCtx(e.target.value)} placeholder="128K" />
             </div>
             <div className="field">
-              <label className="field-label">Capabilities (comma-separated)</label>
+              <label className="field-label">{t('plaza.capabilitiesLabel')}</label>
               <input className="input" value={mCaps} onChange={(e) => setMCaps(e.target.value)} placeholder="Tools, Vision, Reasoning, Coding, Cache" />
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setShowForm('none')}>Cancel</button>
-            <button type="submit" className="btn btn-primary">{showForm === 'create' ? 'Save Model' : 'Update Pricing'}</button>
+            <button type="button" className="btn" onClick={() => setShowForm('none')}>{t('common.cancel')}</button>
+            <button type="submit" className="btn btn-primary">{showForm === 'create' ? t('plaza.saveModel') : t('plaza.updatePricing')}</button>
           </div>
         </form>
       )}
@@ -395,12 +444,12 @@ export function ModelsPage({
               className="input plaza-search"
               value={provSearch}
               onChange={(e) => setProvSearch(e.target.value)}
-              placeholder="Search 40 providers (DeepSeek, Qwen, GLM, Kimi, Ollama, Sub2API...)"
+              placeholder={t('plaza.searchProviders')}
             />
             <div className="vendor-rail">
               {(plaza?.categories || []).map((c) => (
                 <button key={c.id} className={`vendor-pill ${provCat === c.id ? 'active' : ''}`} onClick={() => setProvCat(c.id)}>
-                  {c.label}
+                  {catLabel(c.id, c.label)}
                 </button>
               ))}
             </div>
@@ -415,36 +464,36 @@ export function ModelsPage({
                 className="input plaza-search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search model ID, vendor, reasoning, vision, embeddings..."
+                placeholder={t('plaza.searchModels')}
               />
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <div className="segmented">
                   {groups.map((g) => (
                     <button key={g.id} className={`seg-btn ${groupId === g.id ? 'active' : ''}`} onClick={() => setGroupId(g.id)}>
-                      {g.label}
+                      {groupLabel(g.id, g.label)}
                     </button>
                   ))}
                 </div>
                 <select className="select-input" value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
-                  <option value="default">Sort: Featured</option>
-                  <option value="in_asc">Input Price ↑</option>
-                  <option value="out_asc">Output Price ↑</option>
-                  <option value="ctx_desc">Context Window ↓</option>
-                  <option value="name">Model Name A–Z</option>
+                  <option value="default">{t('plaza.sortFeatured')}</option>
+                  <option value="in_asc">{t('plaza.sortInAsc')}</option>
+                  <option value="out_asc">{t('plaza.sortOutAsc')}</option>
+                  <option value="ctx_desc">{t('plaza.sortCtxDesc')}</option>
+                  <option value="name">{t('plaza.sortName')}</option>
                 </select>
                 <button className={`btn btn-sm ${onlyRouted ? 'btn-primary' : ''}`} onClick={() => setOnlyRouted((v) => !v)}>
-                  {onlyRouted ? '✓ Routed Only' : 'Routed Only'}
+                  {onlyRouted ? t('plaza.routedOnlyOn') : t('plaza.routedOnly')}
                 </button>
                 <div className="segmented">
-                  <button className={`seg-btn ${viewMode === 'cards' ? 'active' : ''}`} onClick={() => setViewMode('cards')}>Cards</button>
-                  <button className={`seg-btn ${viewMode === 'table' ? 'active' : ''}`} onClick={() => setViewMode('table')}>Table</button>
+                  <button className={`seg-btn ${viewMode === 'cards' ? 'active' : ''}`} onClick={() => setViewMode('cards')}>{t('plaza.viewCards')}</button>
+                  <button className={`seg-btn ${viewMode === 'table' ? 'active' : ''}`} onClick={() => setViewMode('table')}>{t('plaza.viewTable')}</button>
                 </div>
               </div>
             </div>
 
             <div className="vendor-rail">
               <button className={`vendor-pill ${vendor === 'All' ? 'active' : ''}`} onClick={() => setVendor('All')}>
-                <span>All Vendors</span>
+                <span>{t('plaza.allVendors')}</span>
                 <span className="vendor-count">{models.length}</span>
               </button>
               {vendors.map((v) => (
@@ -459,7 +508,7 @@ export function ModelsPage({
             <div className="cap-chip-bar">
               {CAPABILITY_FILTERS.map((c) => (
                 <button key={c} className={`cap-chip ${cap === c ? 'active' : ''}`} onClick={() => setCap(c)}>
-                  {c}
+                  {capLabel(c)}
                 </button>
               ))}
             </div>
@@ -468,9 +517,9 @@ export function ModelsPage({
           <div className="logs-split">
             {filteredModels.length === 0 ? (
               <div className="card card-body" style={{ textAlign: 'center', padding: '44px 20px', color: 'var(--n-label-2)' }}>
-                No models match the current filter.{' '}
+                {t('plaza.noMatches')}{' '}
                 <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => { setSearch(''); setVendor('All'); setCap('All'); setOnlyRouted(false); }}>
-                  Reset Filters
+                  {t('common.resetFilters')}
                 </button>
               </div>
             ) : viewMode === 'cards' ? (
@@ -498,24 +547,24 @@ export function ModelsPage({
                         </div>
                         <span className={`pill-badge ${m.routed ? 'b-ok' : 'b-neutral'}`} style={{ fontSize: 10.5 }}>
                           {m.routed ? (
-                            <><span className="beacon b-dot-ok" />Live ({m.available_channels})</>
-                          ) : 'Catalog'}
+                            <><span className="beacon b-dot-ok" />{t('plaza.live', { count: m.available_channels })}</>
+                          ) : t('plaza.catalog')}
                         </span>
                       </div>
 
                       <div className="model-price-row">
                         <div className="model-price-cell">
-                          <span className="model-price-lbl">Input / 1M</span>
+                          <span className="model-price-lbl">{t('plaza.input1M')}</span>
                           <span className="model-price-val">{formatPrice(inP)}</span>
                         </div>
                         <div className="model-price-cell">
-                          <span className="model-price-lbl">Cache Read</span>
+                          <span className="model-price-lbl">{t('plaza.cacheRead')}</span>
                           <span className="model-price-val" style={{ color: crP > 0 ? 'var(--n-green)' : 'var(--n-label-3)' }}>
                             {crP > 0 ? formatPrice(crP) : '—'}
                           </span>
                         </div>
                         <div className="model-price-cell">
-                          <span className="model-price-lbl">Output / 1M</span>
+                          <span className="model-price-lbl">{t('plaza.output1M')}</span>
                           <span className="model-price-val">{outP > 0 ? formatPrice(outP) : '—'}</span>
                         </div>
                       </div>
@@ -523,14 +572,14 @@ export function ModelsPage({
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
                         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                           {m.capabilities.slice(0, 4).map((c) => (
-                            <span key={c} className="pill-badge b-neutral" style={{ fontSize: 10.5, padding: '2px 7px' }}>{c}</span>
+                            <span key={c} className="pill-badge b-neutral" style={{ fontSize: 10.5, padding: '2px 7px' }}>{capLabel(c)}</span>
                           ))}
                         </div>
                         <button
                           className="btn btn-sm"
                           onClick={(e) => { e.stopPropagation(); copyText(`id:${m.id}`, m.id); }}
                         >
-                          {copiedKey === `id:${m.id}` ? 'Copied ✓' : 'Copy ID'}
+                          {copiedKey === `id:${m.id}` ? t('common.copied') : t('plaza.copyId')}
                         </button>
                       </div>
                     </div>
@@ -542,13 +591,13 @@ export function ModelsPage({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Model ID</th>
-                      <th>Vendor</th>
-                      <th>Status</th>
-                      <th>Context</th>
-                      <th>Input / 1M</th>
-                      <th>Cache Read</th>
-                      <th>Output / 1M</th>
+                      <th>{t('plaza.modelId')}</th>
+                      <th>{t('plaza.vendor')}</th>
+                      <th>{t('common.status')}</th>
+                      <th>{t('common.context')}</th>
+                      <th>{t('plaza.input1M')}</th>
+                      <th>{t('plaza.cacheRead')}</th>
+                      <th>{t('plaza.output1M')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -558,7 +607,7 @@ export function ModelsPage({
                         <td><span className="pill-badge b-neutral">{m.provider}</span></td>
                         <td>
                           <span className={`pill-badge ${m.routed ? 'b-ok' : 'b-neutral'}`}>
-                            {m.routed ? `Live (${m.available_channels})` : 'Catalog'}
+                            {m.routed ? t('plaza.live', { count: m.available_channels }) : t('plaza.catalog')}
                           </span>
                         </td>
                         <td className="mono">{m.context_window}</td>
@@ -582,31 +631,31 @@ export function ModelsPage({
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <strong className="mono" style={{ fontSize: 14, overflowWrap: 'anywhere' }}>{sel.id}</strong>
                   <button className="btn btn-sm" onClick={() => copyText('insp-id', sel.id)}>
-                    {copiedKey === 'insp-id' ? 'Copied ✓' : 'Copy'}
+                    {copiedKey === 'insp-id' ? t('common.copied') : t('common.copy')}
                   </button>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span className={`pill-badge ${sel.routed ? 'b-ok' : 'b-neutral'}`}>
-                    {sel.routed ? `${sel.available_channels} healthy channel(s)` : 'Catalog (no channel yet)'}
+                    {sel.routed ? t('plaza.healthyChannels', { count: sel.available_channels }) : t('plaza.noChannelYet')}
                   </span>
-                  {sel.capabilities.map((c) => <span key={c} className="pill-badge b-neutral">{c}</span>)}
+                  {sel.capabilities.map((c) => <span key={c} className="pill-badge b-neutral">{capLabel(c)}</span>)}
                 </div>
                 <div className="insp-kv">
-                  <span className="insp-k">Vendor</span><span className="insp-v">{sel.provider}</span>
-                  <span className="insp-k">Context</span><span className="insp-v">{sel.context_window}</span>
-                  <span className="insp-k">Input / 1M</span><span className="insp-v">{formatPrice(sel.input_per_1m_usd * activeMult)}</span>
-                  <span className="insp-k">Output / 1M</span><span className="insp-v">{sel.output_per_1m_usd > 0 ? formatPrice(sel.output_per_1m_usd * activeMult) : '—'}</span>
-                  <span className="insp-k">Cache Read</span>
+                  <span className="insp-k">{t('plaza.vendor')}</span><span className="insp-v">{sel.provider}</span>
+                  <span className="insp-k">{t('common.context')}</span><span className="insp-v">{sel.context_window}</span>
+                  <span className="insp-k">{t('plaza.input1M')}</span><span className="insp-v">{formatPrice(sel.input_per_1m_usd * activeMult)}</span>
+                  <span className="insp-k">{t('plaza.output1M')}</span><span className="insp-v">{sel.output_per_1m_usd > 0 ? formatPrice(sel.output_per_1m_usd * activeMult) : '—'}</span>
+                  <span className="insp-k">{t('plaza.cacheRead')}</span>
                   <span className="insp-v" style={{ color: 'var(--n-green)' }}>
                     {sel.cache_read_per_1m_usd > 0
-                      ? `${formatPrice(sel.cache_read_per_1m_usd * activeMult)} (${Math.round((1 - sel.cache_read_per_1m_usd / Math.max(sel.input_per_1m_usd, 0.0001)) * 100)}% off)`
+                      ? `${formatPrice(sel.cache_read_per_1m_usd * activeMult)} (${t('plaza.pctOff', { pct: Math.round((1 - sel.cache_read_per_1m_usd / Math.max(sel.input_per_1m_usd, 0.0001)) * 100) })})`
                       : '—'}
                   </span>
-                  <span className="insp-k">Cache Write</span><span className="insp-v">{sel.cache_write_per_1m_usd > 0 ? formatPrice(sel.cache_write_per_1m_usd * activeMult) : '—'}</span>
-                  <span className="insp-k">Protocols</span><span className="insp-v">{sel.protocols.join(' · ')}</span>
+                  <span className="insp-k">{t('plaza.cacheWrite')}</span><span className="insp-v">{sel.cache_write_per_1m_usd > 0 ? formatPrice(sel.cache_write_per_1m_usd * activeMult) : '—'}</span>
+                  <span className="insp-k">{t('common.protocols')}</span><span className="insp-v">{sel.protocols.join(' · ')}</span>
                   {sel.groups.length > 0 && (
                     <>
-                      <span className="insp-k">Groups</span>
+                      <span className="insp-k">{t('plaza.groups')}</span>
                       <span className="insp-v">{sel.groups.join(', ')}</span>
                     </>
                   )}
@@ -614,12 +663,12 @@ export function ModelsPage({
 
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <span className="field-label" style={{ fontSize: 12 }}>Quickstart cURL</span>
+                    <span className="field-label" style={{ fontSize: 12 }}>{t('plaza.quickstart')}</span>
                     <button
                       className="btn btn-sm"
                       onClick={() => copyText('curl', buildQuickstartCurl(plaza?.public_origin || '', sel))}
                     >
-                      {copiedKey === 'curl' ? 'Copied ✓' : 'Copy cURL'}
+                      {copiedKey === 'curl' ? t('common.copied') : t('plaza.copyCurl')}
                     </button>
                   </div>
                   <div className="snippet-box">{buildQuickstartCurl(plaza?.public_origin || '', sel)}</div>
@@ -631,13 +680,13 @@ export function ModelsPage({
                     style={{ width: '100%' }}
                     onClick={() => (authenticated ? onTryModel(sel.id) : onNav?.('auth'))}
                   >
-                    {authenticated ? 'Open in Playground →' : 'Sign in to Try in Playground →'}
+                    {authenticated ? t('plaza.openPlayground') : t('plaza.signInToTry')}
                   </button>
                 )}
                 {isAdmin && (
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <button className="btn" style={{ flex: 1 }} onClick={() => openEdit(sel)}>Edit Pricing</button>
-                    <button className="btn" onClick={() => handleDelete(sel.id)}>Delete</button>
+                    <button className="btn" style={{ flex: 1 }} onClick={() => openEdit(sel)}>{t('plaza.editPricing')}</button>
+                    <button className="btn" onClick={() => handleDelete(sel.id)}>{t('common.delete')}</button>
                   </div>
                 )}
               </aside>
@@ -661,20 +710,21 @@ export function ModelsPage({
         </div>
 
         <nav className="pub-island glass" style={{ gap: 20 }}>
-          <button className="pub-link-btn" onClick={() => onNav?.('landing')}>Home</button>
-          <button className="pub-link-btn active" onClick={() => onNav?.('models')}>Model Plaza</button>
-          <button className="pub-link-btn" onClick={() => onNav?.(authenticated ? 'overview' : 'auth')}>Console</button>
-          <button className="pub-link-btn" onClick={() => onNav?.(authenticated ? 'playground' : 'auth')}>Playground</button>
+          <button className="pub-link-btn" onClick={() => onNav?.('landing')}>{t('nav.landing')}</button>
+          <button className="pub-link-btn active" onClick={() => onNav?.('models')}>{t('nav.models')}</button>
+          <button className="pub-link-btn" onClick={() => onNav?.(authenticated ? 'overview' : 'auth')}>{t('nav.overview')}</button>
+          <button className="pub-link-btn" onClick={() => onNav?.(authenticated ? 'playground' : 'auth')}>{t('nav.playground')}</button>
         </nav>
 
-        <div className="pub-island glass" style={{ padding: '0 8px 0 14px', gap: 10 }}>
+        <div className="pub-island glass" style={{ padding: '0 8px 0 12px', gap: 10 }}>
+          <LocaleSwitcher />
           {onToggleMode && (
-            <button className="celestial-toggle" onClick={onToggleMode} aria-label="Toggle Day/Night">
+            <button className="celestial-toggle" onClick={onToggleMode} aria-label={t('common.toggleTheme')}>
               <span className="celestial-thumb" />
             </button>
           )}
           <button className="btn btn-primary btn-sm" onClick={() => onNav?.(authenticated ? 'overview' : 'auth')}>
-            {authenticated ? 'Open Console →' : 'Sign in →'}
+            {authenticated ? t('common.openConsole') : t('common.signInArrow')}
           </button>
         </div>
       </header>
