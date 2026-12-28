@@ -10,7 +10,7 @@ const VENDOR_ACCENTS: Record<string, string> = {
   OpenAI: '#10a37f',
   Google: '#4285f4',
   DeepSeek: '#4d6bfe',
-  xAI: '#e4e4e7',
+  xAI: '#71717a',
   Alibaba: '#6366f1',
   ByteDance: '#3b82f6',
   Zhipu: '#2563eb',
@@ -41,6 +41,21 @@ function formatPrice(usd: number): string {
   if (usd <= 0) return '$0.00';
   if (usd < 0.1) return `$${usd.toFixed(3)}`;
   return `$${usd.toFixed(2)}`;
+}
+
+function shortProtocolLabel(proto: string): string {
+  switch (proto) {
+    case 'openai_chat':
+      return 'OpenAI';
+    case 'openai_responses':
+      return 'Responses';
+    case 'anthropic_messages':
+      return 'Anthropic';
+    case 'gemini_native':
+      return 'Gemini';
+    default:
+      return proto;
+  }
 }
 
 function buildQuickstartCurl(origin: string, m: PlazaModelItem): string {
@@ -105,7 +120,10 @@ export function ModelsPage({
     api.plaza()
       .then((res) => {
         setPlaza(res);
-        setSelId((prev) => (prev && res.models.some((m) => m.id === prev) ? prev : res.models[0]?.id || ''));
+        setSelId((prev) => {
+          if (prev && res.models.some((m) => m.id === prev)) return prev;
+          return res.models.find((m) => m.routed)?.id || res.models[0]?.id || '';
+        });
       })
       .catch((e) => setErr(e.message));
   };
@@ -258,7 +276,7 @@ export function ModelsPage({
           <span className="provider-dot" style={{ background: p.accent }} />
           <strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</strong>
         </div>
-        <span className="pill-badge b-neutral mono" style={{ fontSize: 10.5 }}>{p.protocol.replace('_messages', '').replace('_native', '')}</span>
+        <span className="pill-badge b-neutral mono" style={{ fontSize: 10.5 }}>{shortProtocolLabel(p.protocol)}</span>
       </div>
       {p.alias && <div style={{ fontSize: 11.5, color: 'var(--n-label-3)' }}>{p.alias}</div>}
       <div style={{ fontSize: 12, color: 'var(--n-label-2)', lineHeight: 1.45 }}>{p.description}</div>
@@ -387,7 +405,7 @@ export function ModelsPage({
               ))}
             </div>
           </div>
-          <div className="provider-grid">{filteredProviders.map(renderProviderCard)}</div>
+          <div className="provider-grid provider-grid-wide">{filteredProviders.map(renderProviderCard)}</div>
         </div>
       ) : (
         <>

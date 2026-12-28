@@ -378,7 +378,7 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
 
       <div className="card">
         <table className="data-table">
-          <thead><tr><th>Channel</th><th>Provider / Protocol</th><th>Key</th><th>Models</th><th>Status</th><th>P / W</th><th>TTFT</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Channel</th><th>Provider</th><th>Key</th><th>Models</th><th>Status</th><th>P / W</th><th>TTFT</th><th>Actions</th></tr></thead>
           <tbody>
             {filteredChannels.length === 0 ? (
               <tr>
@@ -389,24 +389,26 @@ export function ChannelsPage({ initialProviderId = '' }: { initialProviderId?: s
             ) : (
               filteredChannels.map((r) => (
                 <tr key={r.id}>
-                  <td>
+                  <td style={{ maxWidth: 210 }}>
                     <div style={{ fontWeight: 600 }}>{r.name}</div>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--n-label-3)' }}>{r.base_url}</div>
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--n-label-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.base_url}</div>
                   </td>
-                  <td>
-                    <span className="pill-badge b-neutral mono" style={{ marginRight: 6 }}>{r.provider}</span>
-                    <span className="mono" style={{ fontSize: 11.5, color: 'var(--n-label-2)' }}>{r.protocol}</span>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className="pill-badge b-neutral mono">{r.provider}</span>
+                    <div className="mono" style={{ fontSize: 10.5, color: 'var(--n-label-3)', marginTop: 3 }}>{r.protocol.replace('_messages', '').replace('_native', '')}</div>
                   </td>
-                  <td className="mono" style={{ fontSize: 12, color: 'var(--n-label-2)' }}>{r.key_hint}</td>
-                  <td className="mono" style={{ fontSize: 12, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.models.join(', ')}</td>
-                  <td><span className={`pill-badge ${r.status === 'healthy' ? 'b-ok' : r.status === 'degraded' ? 'b-warn' : 'b-neutral'}`}>{r.status_detail}</span></td>
-                  <td className="mono">P{r.priority} · W{r.weight}</td>
-                  <td className="mono">{r.median_ttft_ms} ms</td>
-                  <td style={{ display: 'flex', gap: 6 }}>
-                    <button className="btn btn-sm" disabled={probing[r.id]} onClick={() => probe(r.id)}>{probing[r.id] ? 'Probing...' : 'Test'}</button>
-                    <button className="btn btn-sm" onClick={() => openEdit(r)}>Edit</button>
-                    <button className="btn btn-sm" onClick={() => toggleDisable(r)}>{r.status === 'disabled' ? 'Enable' : 'Disable'}</button>
-                    <button className="btn btn-sm" onClick={async () => { await api.deleteChannel(r.id); load(); }}>Delete</button>
+                  <td className="mono" style={{ fontSize: 12, color: 'var(--n-label-2)', whiteSpace: 'nowrap' }}>{r.key_hint}</td>
+                  <td className="mono" style={{ fontSize: 12, maxWidth: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.models.join(', ')}>{r.models.join(', ')}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}><span className={`pill-badge ${r.status === 'healthy' ? 'b-ok' : r.status === 'degraded' ? 'b-warn' : 'b-neutral'}`}>{r.status_detail}</span></td>
+                  <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>P{r.priority} · W{r.weight}</td>
+                  <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{r.median_ttft_ms} ms</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <div style={{ display: 'inline-flex', gap: 5 }}>
+                      <button className="btn btn-sm" disabled={probing[r.id]} onClick={() => probe(r.id)}>{probing[r.id] ? '...' : 'Test'}</button>
+                      <button className="btn btn-sm" onClick={() => openEdit(r)}>Edit</button>
+                      <button className="btn btn-sm" onClick={() => toggleDisable(r)}>{r.status === 'disabled' ? 'Enable' : 'Disable'}</button>
+                      <button className="btn btn-sm" onClick={async () => { await api.deleteChannel(r.id); load(); }}>Delete</button>
+                    </div>
                   </td>
                 </tr>
               ))

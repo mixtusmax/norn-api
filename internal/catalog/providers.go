@@ -82,7 +82,7 @@ var providers = []ProviderPreset{
 		DefaultModels:  []string{"grok-3", "grok-3-mini", "grok-*"},
 		AuthHeader:     "Authorization: Bearer xai-...",
 		Description:    "xAI Grok flagship & reasoning models via OpenAI-compatible endpoint.",
-		Accent:         "#e4e4e7",
+		Accent:         "#71717a",
 	},
 	{
 		ID: "mistral", Name: "Mistral AI", Alias: "La Plateforme",
