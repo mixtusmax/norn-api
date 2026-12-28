@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/mixtusmax/norn-api/internal/relay"
 	"github.com/mixtusmax/norn-api/internal/router"
 	"github.com/mixtusmax/norn-api/internal/security"
+	"github.com/mixtusmax/norn-api/internal/storage"
 )
 
 // defaultQuotaReserveMicros reserves $0.005 (5,000 micros) per in-flight capped call before exact post-stream settlement.
@@ -75,6 +77,11 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	releaseSlot, admitted := s.tryAdmitGateway(w, r)
+	if !admitted {
+		return
+	}
+	defer releaseSlot()
 
 	rawKey := extractGatewayKey(r)
 	if rawKey == "" {
@@ -117,6 +124,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		StrictToolSchema:         ws.StrictToolSchema,
 		StripReasoningLegacy:     ws.StripReasoningLegacy,
 		PreserveCacheBreakpoints: ws.PreserveCacheBreakpoints,
+		SSEPingIntervalMs:        s.cfg.SSEPingIntervalSec * 1000,
 	}
 	if req.Pipeline.StrictToolSchema && len(req.Tools) > 0 {
 		if err := relay.ValidateToolSchemas(req.Tools); err != nil {
@@ -133,22 +141,24 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	// Atomic spend-cap pre-reservation (prevents TOCTOU concurrent overspend)
-	reserveMicros := int64(0)
-	if keyRec.CapMicros > 0 {
-		reserveMicros = defaultQuotaReserveMicros
-		if remaining := keyRec.CapMicros - keyRec.SpentMicros - keyRec.ReservedMicros; remaining > 0 && remaining < reserveMicros {
-			reserveMicros = remaining
+	// Atomic in-flight pre-reservation for both prepaid wallet balance and key spend cap (prevents concurrent overdraft)
+	qRes, err := s.store.ReserveRequestQuota(r.Context(), keyRec.ID, keyRec.UserID, keyRec.CapMicros, defaultQuotaReserveMicros)
+	if err != nil {
+		if errors.Is(err, storage.ErrInsufficientBalance) {
+			writeError(w, http.StatusPaymentRequired, "insufficient account balance")
+			return
 		}
-		if err := s.store.ReserveKeyQuota(r.Context(), keyRec.ID, reserveMicros); err != nil {
+		if errors.Is(err, storage.ErrSpendCapExceeded) {
 			writeError(w, http.StatusPaymentRequired, "API key spend cap exceeded")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "failed to reserve quota")
+		return
 	}
 
-	channels, err := s.store.ListChannels(r.Context())
+	routeIdx, err := s.store.ChannelIndex(r.Context())
 	if err != nil {
-		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
 		writeError(w, http.StatusInternalServerError, "failed to load channels")
 		return
 	}
@@ -158,14 +168,14 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 		retryBudget = 0
 	}
 
-	candidates, err := router.RankCandidates(channels, router.SelectRequest{
+	candidates, err := routeIdx.RankCandidates(router.SelectRequest{
 		Model:         req.Model,
 		Group:         keyRec.TenantGroup,
 		StickyKey:     keyRec.ID + ":" + req.Model,
 		MaxCandidates: retryBudget + 1,
 	})
 	if err != nil {
-		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
@@ -177,7 +187,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
 
 	// Settle using detached background context so abrupt client disconnect still releases quota reservation & logs usage
-	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	_ = s.store.SettleRequestQuota(context.Background(), qRes, costMicros)
 	s.metrics.RecordGatewayRequest(string(proto), res.StatusCode, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, res.Usage.OutputTokens, costMicros)
 	if costMicros > 0 {
 		s.maybeTriggerLowBalanceAlert(keyRec.UserID, ws)
@@ -215,6 +225,11 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	releaseSlot, admitted := s.tryAdmitGateway(w, r)
+	if !admitted {
+		return
+	}
+	defer releaseSlot()
 
 	rawKey := extractGatewayKey(r)
 	if rawKey == "" {
@@ -257,21 +272,23 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	reserveMicros := int64(0)
-	if keyRec.CapMicros > 0 {
-		reserveMicros = defaultQuotaReserveMicros
-		if remaining := keyRec.CapMicros - keyRec.SpentMicros - keyRec.ReservedMicros; remaining > 0 && remaining < reserveMicros {
-			reserveMicros = remaining
+	qRes, err := s.store.ReserveRequestQuota(r.Context(), keyRec.ID, keyRec.UserID, keyRec.CapMicros, defaultQuotaReserveMicros)
+	if err != nil {
+		if errors.Is(err, storage.ErrInsufficientBalance) {
+			writeError(w, http.StatusPaymentRequired, "insufficient account balance")
+			return
 		}
-		if err := s.store.ReserveKeyQuota(r.Context(), keyRec.ID, reserveMicros); err != nil {
+		if errors.Is(err, storage.ErrSpendCapExceeded) {
 			writeError(w, http.StatusPaymentRequired, "API key spend cap exceeded")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "failed to reserve quota")
+		return
 	}
 
-	channels, err := s.store.ListChannels(r.Context())
+	routeIdx, err := s.store.ChannelIndex(r.Context())
 	if err != nil {
-		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
 		writeError(w, http.StatusInternalServerError, "failed to load channels")
 		return
 	}
@@ -280,14 +297,14 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 	if !ws.EnableFailover {
 		retryBudget = 0
 	}
-	candidates, err := router.RankCandidates(channels, router.SelectRequest{
+	candidates, err := routeIdx.RankCandidates(router.SelectRequest{
 		Model:         req.Model,
 		Group:         keyRec.TenantGroup,
 		StickyKey:     keyRec.ID + ":" + req.Model,
 		MaxCandidates: retryBudget + 1,
 	})
 	if err != nil {
-		_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, 0)
+		_ = s.store.SettleRequestQuota(context.Background(), qRes, 0)
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
@@ -297,7 +314,7 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 
 	pricing, _ := s.store.GetModel(context.Background(), req.Model)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
-	_ = s.store.SettleKeyQuota(context.Background(), keyRec.ID, keyRec.UserID, reserveMicros, costMicros)
+	_ = s.store.SettleRequestQuota(context.Background(), qRes, costMicros)
 	s.metrics.RecordGatewayRequest("openai_embeddings", res.StatusCode, res.Usage.InputTokens, 0, 0, 0, costMicros)
 	if costMicros > 0 {
 		s.maybeTriggerLowBalanceAlert(keyRec.UserID, ws)

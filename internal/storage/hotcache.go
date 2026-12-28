@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/domain"
+	"github.com/mixtusmax/norn-api/internal/router"
 )
 
 const hotCacheTTL = 5 * time.Second
@@ -22,6 +23,7 @@ type hotCache struct {
 
 	hasChannels bool
 	channels    []domain.Channel
+	routeIndex  *router.ChannelIndex
 	channelsExp time.Time
 
 	hasModels bool
@@ -92,14 +94,26 @@ func (c *hotCache) getChannels(now time.Time) ([]domain.Channel, bool) {
 	return nil, false
 }
 
-func (c *hotCache) setChannels(chs []domain.Channel, now time.Time) {
+func (c *hotCache) getRouteIndex(now time.Time) (*router.ChannelIndex, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.hasChannels && c.routeIndex != nil && now.Before(c.channelsExp) {
+		return c.routeIndex, true
+	}
+	return nil, false
+}
+
+func (c *hotCache) setChannels(chs []domain.Channel, now time.Time) *router.ChannelIndex {
 	cp := make([]domain.Channel, len(chs))
 	copy(cp, chs)
+	idx := router.NewChannelIndex(cp)
 	c.mu.Lock()
 	c.channels = cp
+	c.routeIndex = idx
 	c.hasChannels = true
 	c.channelsExp = now.Add(hotCacheTTL)
 	c.mu.Unlock()
+	return idx
 }
 
 func (c *hotCache) getModel(id string, now time.Time) (domain.ModelPricing, bool, bool) {

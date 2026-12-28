@@ -87,6 +87,12 @@ func IsAllowedAddr(addr netip.Addr, allowPrivate []netip.Prefix) bool {
 // NewSSRFProtectedClient builds an *http.Client that enforces resolved-IP CIDR checks right before TCP connect
 // (defeating DNS Rebinding) and blocks HTTP redirect bounces.
 func NewSSRFProtectedClient(allowPrivate []netip.Prefix, timeout time.Duration) *http.Client {
+	return NewSSRFProtectedClientWithHeaderTimeout(allowPrivate, timeout, 120*time.Second)
+}
+
+// NewSSRFProtectedClientWithHeaderTimeout builds an SSRF-hardened *http.Client with an explicit
+// ResponseHeaderTimeout so stalled upstreams cannot pin goroutines & prompt buffers indefinitely.
+func NewSSRFProtectedClientWithHeaderTimeout(allowPrivate []netip.Prefix, timeout, headerTimeout time.Duration) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -108,11 +114,12 @@ func NewSSRFProtectedClient(allowPrivate []netip.Prefix, timeout time.Duration) 
 
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          2048,
 		MaxIdleConnsPerHost:   512,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 		WriteBufferSize:       32 << 10,
 		ReadBufferSize:        32 << 10,

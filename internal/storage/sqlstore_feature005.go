@@ -106,6 +106,9 @@ func (s *SQLStore) RegisterUserWithInvite(
 	if err := tx.Commit(); err != nil {
 		return domain.User{}, "", err
 	}
+	if s.ledger != nil && inviterID != "" && referralBonusMicros > 0 {
+		s.ledger.CreditUser(inviterID, referralBonusMicros)
+	}
 	return u, inviterID, nil
 }
 
@@ -402,6 +405,9 @@ func (s *SQLStore) SettlePaymentOrderOnce(
 
 	if err := tx.Commit(); err != nil {
 		return domain.PaymentOrder{}, false, err
+	}
+	if s.ledger != nil && ord.AmountMicros > 0 {
+		s.ledger.CreditUser(ord.UserID, ord.AmountMicros)
 	}
 	return ord, true, nil
 }

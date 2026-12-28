@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/config"
@@ -36,6 +38,9 @@ type Server struct {
 	healthWriteMu  sync.Mutex
 	healthLastSync map[string]time.Time
 	decryptCache   sync.Map
+	inFlight       atomic.Int64
+	lastMemCheckNS atomic.Int64
+	lastHeapMB     atomic.Uint64
 	mux            *http.ServeMux
 }
 
@@ -46,14 +51,18 @@ func New(cfg config.Config, store storage.Store) (*Server, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
+	headerTimeout := time.Duration(cfg.UpstreamHeaderTimeoutSec) * time.Second
+	if cfg.UpstreamHeaderTimeoutSec == 0 {
+		headerTimeout = 120 * time.Second
+	}
 	s := &Server{
 		cfg:            cfg,
 		store:          store,
 		box:            box,
 		limiter:        security.NewGCRALimiter(),
 		metrics:        observability.NewMetrics(now),
-		upstreamHTTP:   security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 0), // streaming uses request context
-		probeHTTP:      security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 10*time.Second),
+		upstreamHTTP:   security.NewSSRFProtectedClientWithHeaderTimeout(cfg.AllowPrivateUpstreams, 0, headerTimeout),
+		probeHTTP:      security.NewSSRFProtectedClientWithHeaderTimeout(cfg.AllowPrivateUpstreams, 10*time.Second, 10*time.Second),
 		startedAt:      now,
 		lowBalSent:     make(map[string]time.Time),
 		healthLastSync: make(map[string]time.Time),
@@ -61,6 +70,46 @@ func New(cfg config.Config, store storage.Store) (*Server, error) {
 	}
 	s.registerRoutes()
 	return s, nil
+}
+
+// tryAdmitGateway enforces lock-free in-flight concurrency caps and periodic heap watermark shedding (503).
+func (s *Server) tryAdmitGateway(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	cur := s.inFlight.Add(1)
+	if s.cfg.MaxInFlight > 0 && cur > int64(s.cfg.MaxInFlight) {
+		s.inFlight.Add(-1)
+		s.writeOverloaded(w, r)
+		return nil, false
+	}
+	if s.cfg.MaxHeapMB > 0 {
+		nowNS := time.Now().UnixNano()
+		last := s.lastMemCheckNS.Load()
+		if nowNS-last >= int64(500*time.Millisecond) && s.lastMemCheckNS.CompareAndSwap(last, nowNS) {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			s.lastHeapMB.Store(ms.HeapAlloc >> 20)
+		}
+		if s.lastHeapMB.Load() >= uint64(s.cfg.MaxHeapMB) {
+			s.inFlight.Add(-1)
+			s.writeOverloaded(w, r)
+			return nil, false
+		}
+	}
+	return func() { s.inFlight.Add(-1) }, true
+}
+
+func (s *Server) writeOverloaded(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "1")
+	if strings.HasPrefix(r.URL.Path, "/v1/messages") {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "overloaded_error",
+				"message": "gateway overloaded, please retry",
+			},
+		})
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable, "gateway overloaded, please retry")
 }
 
 // decryptChannelKey caches AES-256-GCM decryptions keyed by ciphertext (each rotation uses a fresh random 96-bit nonce).

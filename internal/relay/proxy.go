@@ -168,7 +168,8 @@ func Forward(
 			var res ForwardResult
 			if ch.Protocol == req.InboundProtocol {
 				stripSSE := ch.Protocol == domain.ProtocolOpenAIChat && req.Pipeline.StripReasoningLegacy
-				res = streamPassthrough(ctx, w, resp, ch, ttftMs, start, attempt > 0, stripSSE)
+				pingInterval := time.Duration(req.Pipeline.SSEPingIntervalMs) * time.Millisecond
+				res = streamPassthrough(ctx, w, resp, ch, ttftMs, start, attempt > 0, stripSSE, pingInterval)
 			} else {
 				res = streamTranslate(ctx, w, resp, reqID, req, ch, ttftMs, start, attempt > 0)
 			}
@@ -242,16 +243,17 @@ func Forward(
 	}
 }
 
-func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Response, ch domain.Channel, ttftMs int, start time.Time, retried bool, stripReasoning bool) ForwardResult {
+func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Response, ch domain.Channel, ttftMs int, start time.Time, retried bool, stripReasoning bool, pingInterval time.Duration) ForwardResult {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-
-	flusher, canFlush := w.(http.Flusher)
-	if canFlush {
+	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
+
+	guard := newStreamGuard(w, pingInterval)
+	defer guard.Close()
 
 	var usage billing.Usage
 	reader := sseReaderPool.Get().(*bufio.Reader)
@@ -267,15 +269,12 @@ func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Re
 			if stripReasoning {
 				outLine = sanitizeSameProtoSSELine(line)
 			}
-			if _, wErr := w.Write(outLine); wErr != nil {
+			if wErr := guard.writeAndFlush(outLine); wErr != nil {
 				return ForwardResult{
 					Channel: ch, StatusCode: 499, Retried: retried, TTFTMs: ttftMs,
 					DurationMs: int(time.Since(start).Milliseconds()), Usage: usage,
 					ErrorSummary: "client stream write closed", Aborted: true,
 				}
-			}
-			if canFlush {
-				flusher.Flush()
 			}
 			trimmed := bytes.TrimSpace(line)
 			if bytes.HasPrefix(trimmed, []byte("data:")) {
@@ -297,10 +296,7 @@ func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Re
 					ErrorSummary: "client disconnected mid-stream", Aborted: true,
 				}
 			}
-			_, _ = w.Write([]byte("event: error\ndata: {\"error\":{\"message\":\"upstream stream interrupted\"}}\n\n"))
-			if canFlush {
-				flusher.Flush()
-			}
+			_ = guard.writeAndFlush([]byte("event: error\ndata: {\"error\":{\"message\":\"upstream stream interrupted\"}}\n\n"))
 			return ForwardResult{
 				Channel: ch, StatusCode: http.StatusBadGateway, Retried: retried, TTFTMs: ttftMs,
 				DurationMs: int(time.Since(start).Milliseconds()), Usage: usage,

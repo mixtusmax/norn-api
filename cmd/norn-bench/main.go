@@ -27,6 +27,8 @@ func main() {
 	concurrency := flag.Int("c", 100, "concurrency workers")
 	totalReqs := flag.Int("n", 5000, "total requests")
 	stream := flag.Bool("stream", false, "SSE streaming mode")
+	capped := flag.Bool("capped", false, "use hard-capped API key ($10000 cap)")
+	numChannels := flag.Int("channels", 1, "number of provisioned upstream channels")
 	flag.Parse()
 
 	// 1. Ultra-fast mock upstream (keep-alive enabled, minimal allocs)
@@ -110,8 +112,15 @@ func main() {
 		return b
 	}
 	postJSON("/api/v1/auth/setup", `{"username":"benchadmin","email":"bench@norn.dev","password":"StrongPassword123!","site_name":"Norn Bench"}`)
-	postJSON("/api/v1/channels", fmt.Sprintf(`{"name":"fast-up","provider":"openai","protocol":"openai_chat","base_url":"%s","api_key":"sk-up-bench","groups":["enterprise","default"],"models":["*"],"status":"healthy","priority":10,"weight":100}`, upURL))
-	keyRaw := postJSON("/api/v1/keys", `{"name":"bench-key","tenant_group":"enterprise","allowed_models":["*"],"cap_usd":0,"rpm_limit":10000000}`)
+	postJSON("/api/v1/channels", fmt.Sprintf(`{"name":"fast-up-0","provider":"openai","protocol":"openai_chat","base_url":"%s","api_key":"sk-up-bench","groups":["enterprise","default"],"models":["gpt-5.2-codex"],"status":"healthy","priority":100,"weight":100}`, upURL))
+	for i := 1; i < *numChannels; i++ {
+		postJSON("/api/v1/channels", fmt.Sprintf(`{"name":"extra-ch-%d","provider":"openai","protocol":"openai_chat","base_url":"%s","api_key":"sk-up-bench-%d","groups":["group-%d"],"models":["model-%d"],"status":"healthy","priority":10,"weight":100}`, i, upURL, i, i%20, i))
+	}
+	capUSD := 0
+	if *capped {
+		capUSD = 10000
+	}
+	keyRaw := postJSON("/api/v1/keys", fmt.Sprintf(`{"name":"bench-key","tenant_group":"enterprise","allowed_models":["*"],"cap_usd":%d,"rpm_limit":10000000}`, capUSD))
 	var kOut struct {
 		RawSecret string `json:"raw_secret"`
 	}
@@ -198,8 +207,11 @@ func main() {
 	if *stream {
 		mode = "sse"
 	}
-	fmt.Printf("MODE=%-4s C=%-4d N=%-5d | RPS=%8.1f | OK=%d ERR=%d 4xx=%d 5xx=%d | p50=%6.2fms p95=%6.2fms p99=%6.2fms max=%7.2fms | elapsed=%v\n",
-		mode, *concurrency, *totalReqs, rps, okCount.Load(), errCount.Load(), status4xx.Load(), status5xx.Load(),
+	if *capped {
+		mode += "+cap"
+	}
+	fmt.Printf("MODE=%-8s CH=%-3d C=%-4d N=%-5d | RPS=%8.1f | OK=%d ERR=%d 4xx=%d 5xx=%d | p50=%6.2fms p95=%6.2fms p99=%6.2fms max=%7.2fms | elapsed=%v\n",
+		mode, *numChannels, *concurrency, *totalReqs, rps, okCount.Load(), errCount.Load(), status4xx.Load(), status5xx.Load(),
 		pct(0.50), pct(0.95), pct(0.99), pct(1.0), elapsed.Round(time.Millisecond))
 
 	// Verify 100% strongly-consistent persistence after batch flush

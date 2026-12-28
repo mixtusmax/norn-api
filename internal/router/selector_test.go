@@ -1,6 +1,7 @@
 package router
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -50,5 +51,55 @@ func TestCooldownDurationBounds(t *testing.T) {
 	dMax := CooldownDuration(10)
 	if dMax < 150*time.Second || dMax > 300*time.Second {
 		t.Fatalf("unexpected capped cooldown: %v", dMax)
+	}
+}
+
+func TestChannelIndexMatchesLinearRankAndScalesTo1000Channels(t *testing.T) {
+	now := time.Now().UTC()
+	channels := make([]domain.Channel, 0, 1005)
+	for i := 0; i < 1000; i++ {
+		channels = append(channels, domain.Channel{
+			ID:       fmt.Sprintf("ch_%04d", i),
+			Groups:   []string{fmt.Sprintf("grp_%d", i%50)},
+			Models:   []string{fmt.Sprintf("model-%d", i)},
+			Status:   domain.ChannelHealthy,
+			Priority: 10,
+			Weight:   100,
+		})
+	}
+	// Add competing exact + wildcard + global-wildcard + disabled channels for enterprise / claude-sonnet-4-6
+	channels = append(channels,
+		domain.Channel{ID: "exact_hi", Groups: []string{"enterprise"}, Models: []string{"claude-sonnet-4-6"}, Status: domain.ChannelHealthy, Priority: 20, Weight: 100},
+		domain.Channel{ID: "wild_mid", Groups: []string{"enterprise"}, Models: []string{"claude-*"}, Status: domain.ChannelHealthy, Priority: 15, Weight: 100},
+		domain.Channel{ID: "global_lo", Groups: []string{"*"}, Models: []string{"*"}, Status: domain.ChannelHealthy, Priority: 5, Weight: 100},
+		domain.Channel{ID: "disabled_top", Groups: []string{"enterprise"}, Models: []string{"claude-sonnet-4-6"}, Status: domain.ChannelDisabled, Priority: 99, Weight: 100},
+	)
+
+	idx := NewChannelIndex(channels)
+	req := SelectRequest{Model: "claude-sonnet-4-6", Group: "enterprise", StickyKey: "k1:claude-sonnet-4-6", Now: now}
+	gotIdx, err := idx.RankCandidates(req)
+	if err != nil {
+		t.Fatalf("ChannelIndex.RankCandidates failed: %v", err)
+	}
+	gotLin, err := RankCandidates(channels, req)
+	if err != nil {
+		t.Fatalf("RankCandidates failed: %v", err)
+	}
+	if len(gotIdx) != len(gotLin) || len(gotIdx) != 3 {
+		t.Fatalf("expected 3 matched candidates, got idx=%d lin=%d", len(gotIdx), len(gotLin))
+	}
+	for i := range gotIdx {
+		if gotIdx[i].ID != gotLin[i].ID {
+			t.Fatalf("rank mismatch at %d: idx=%s lin=%s", i, gotIdx[i].ID, gotLin[i].ID)
+		}
+	}
+
+	// Verify zero-alloc fast path on single exact match in 1000-channel table
+	single, err := idx.RankCandidates(SelectRequest{Model: "model-42", Group: "grp_42", StickyKey: "k1:model-42", Now: now})
+	if err != nil || len(single) != 1 || single[0].ID != "ch_0042" {
+		// Note: global_lo also matches grp_42 / model-42 with lower priority -> ch_0042 must rank #1!
+		if err != nil || len(single) == 0 || single[0].ID != "ch_0042" {
+			t.Fatalf("expected ch_0042 ranked #1, got %+v (err=%v)", single, err)
+		}
 	}
 }

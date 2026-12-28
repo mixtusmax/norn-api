@@ -9,11 +9,138 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/billing"
 	"github.com/mixtusmax/norn-api/internal/domain"
 )
+
+const (
+	streamBaseWriteTimeout = 30 * time.Second
+	streamMinDrainBytesSec = 8 << 10 // 8 KiB/s minimum slow-client drain rate
+)
+
+// streamGuard enforces an adaptive per-connection write deadline (preventing dead/slow clients
+// from pinning SSE goroutines forever) and emits zero-overhead SSE ": keep-alive" heartbeats only
+// when an upstream stays silent longer than pingInterval.
+type streamGuard struct {
+	w            http.ResponseWriter
+	rc           *http.ResponseController
+	flusher      http.Flusher
+	canFlush     bool
+	mu           sync.Mutex
+	closed       bool
+	drainBy      time.Time
+	lastDeadline time.Time
+	pingInterval time.Duration
+	pingTimer    *time.Timer
+}
+
+func newStreamGuard(w http.ResponseWriter, pingInterval time.Duration) *streamGuard {
+	flusher, canFlush := w.(http.Flusher)
+	g := &streamGuard{
+		w:            w,
+		rc:           http.NewResponseController(w),
+		flusher:      flusher,
+		canFlush:     canFlush,
+		pingInterval: pingInterval,
+	}
+	if pingInterval > 0 {
+		g.mu.Lock()
+		g.pingTimer = time.AfterFunc(pingInterval, g.sendKeepAlive)
+		g.mu.Unlock()
+	}
+	return g
+}
+
+func (g *streamGuard) applyDeadlineLocked(n int) {
+	now := time.Now()
+	if !g.lastDeadline.IsZero() && now.Sub(g.lastDeadline) < time.Second && n < 64<<10 {
+		return
+	}
+	if g.drainBy.Before(now) {
+		g.drainBy = now
+	}
+	g.drainBy = g.drainBy.Add(time.Duration(n) * time.Second / streamMinDrainBytesSec)
+	_ = g.rc.SetWriteDeadline(g.drainBy.Add(streamBaseWriteTimeout))
+	g.lastDeadline = now
+}
+
+func (g *streamGuard) writeAndFlush(p []byte) error {
+	if g.pingInterval > 0 {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+	}
+	g.applyDeadlineLocked(len(p))
+	if _, err := g.w.Write(p); err != nil {
+		return err
+	}
+	if g.canFlush {
+		g.flusher.Flush()
+	}
+	if g.pingTimer != nil {
+		g.pingTimer.Reset(g.pingInterval)
+	}
+	return nil
+}
+
+func (g *streamGuard) writeSSE(eventName string, data []byte) error {
+	if g.pingInterval > 0 {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+	}
+	totalLen := len(data) + len(eventName) + 16
+	g.applyDeadlineLocked(totalLen)
+	if eventName != "" {
+		if _, err := fmt.Fprintf(g.w, "event: %s\n", eventName); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(g.w, "data: %s\n\n", data); err != nil {
+		return err
+	}
+	if g.canFlush {
+		g.flusher.Flush()
+	}
+	if g.pingTimer != nil {
+		g.pingTimer.Reset(g.pingInterval)
+	}
+	return nil
+}
+
+func (g *streamGuard) sendKeepAlive() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return
+	}
+	g.applyDeadlineLocked(14)
+	if _, err := g.w.Write([]byte(": keep-alive\n\n")); err != nil {
+		return
+	}
+	if g.canFlush {
+		g.flusher.Flush()
+	}
+	if g.pingTimer != nil && !g.closed {
+		g.pingTimer.Reset(g.pingInterval)
+	}
+}
+
+func (g *streamGuard) Close() {
+	if g.pingInterval > 0 {
+		g.mu.Lock()
+		g.closed = true
+		if g.pingTimer != nil {
+			g.pingTimer.Stop()
+		}
+		g.mu.Unlock()
+	}
+	// Clear write deadline so HTTP/1.1 keep-alive connections reused by the client never inherit a stream deadline.
+	if !g.lastDeadline.IsZero() {
+		_ = g.rc.SetWriteDeadline(time.Time{})
+	}
+}
 
 type streamDelta struct {
 	Text         string
@@ -42,24 +169,9 @@ func streamTranslate(
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
-	flusher, canFlush := w.(http.Flusher)
-	flush := func() {
-		if canFlush {
-			flusher.Flush()
-		}
-	}
-	writeSSE := func(eventName string, data []byte) error {
-		if eventName != "" {
-			if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
-				return err
-			}
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-			return err
-		}
-		flush()
-		return nil
-	}
+	guard := newStreamGuard(w, time.Duration(req.Pipeline.SSEPingIntervalMs)*time.Millisecond)
+	defer guard.Close()
+	writeSSE := guard.writeSSE
 
 	var (
 		usage            billing.Usage
@@ -330,8 +442,7 @@ func streamTranslate(
 			},
 		})
 		_ = writeSSE("", finalChunk)
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-		flush()
+		_ = guard.writeAndFlush([]byte("data: [DONE]\n\n"))
 
 	case domain.ProtocolAnthropic:
 		if anthStarted {

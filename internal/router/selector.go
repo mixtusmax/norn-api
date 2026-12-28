@@ -25,6 +25,176 @@ type SelectRequest struct {
 	MaxCandidates int
 }
 
+// ChannelIndex is a read-only, pre-compiled O(1) routing snapshot built once per channel cache refresh.
+// It eliminates per-request full-table scans when routing across hundreds or thousands of channels.
+type ChannelIndex struct {
+	enabled             []domain.Channel
+	byGroupExact        map[string]map[string][]domain.Channel
+	byGroupWildcard     map[string][]domain.Channel
+	globalWildcardGroup []domain.Channel
+}
+
+// NewChannelIndex compiles enabled/degraded channels into O(1) (group, model) exact and wildcard lookup buckets.
+func NewChannelIndex(channels []domain.Channel) *ChannelIndex {
+	idx := &ChannelIndex{
+		enabled:         make([]domain.Channel, 0, len(channels)),
+		byGroupExact:    make(map[string]map[string][]domain.Channel),
+		byGroupWildcard: make(map[string][]domain.Channel),
+	}
+	for _, ch := range channels {
+		if ch.Status == domain.ChannelDisabled {
+			continue
+		}
+		idx.enabled = append(idx.enabled, ch)
+
+		hasWildcardGroup := false
+		for _, g := range ch.Groups {
+			if strings.TrimSpace(g) == "*" {
+				hasWildcardGroup = true
+				break
+			}
+		}
+		if hasWildcardGroup {
+			idx.globalWildcardGroup = append(idx.globalWildcardGroup, ch)
+			continue
+		}
+
+		for _, rawG := range ch.Groups {
+			g := strings.ToLower(strings.TrimSpace(rawG))
+			if g == "" {
+				continue
+			}
+			hasWildcardModel := false
+			for _, rawM := range ch.Models {
+				m := strings.ToLower(strings.TrimSpace(rawM))
+				if m == "" {
+					continue
+				}
+				if m == "*" || strings.HasSuffix(m, "*") {
+					hasWildcardModel = true
+					continue
+				}
+				mMap := idx.byGroupExact[g]
+				if mMap == nil {
+					mMap = make(map[string][]domain.Channel)
+					idx.byGroupExact[g] = mMap
+				}
+				mMap[m] = append(mMap[m], ch)
+			}
+			if hasWildcardModel {
+				idx.byGroupWildcard[g] = append(idx.byGroupWildcard[g], ch)
+			}
+		}
+	}
+	return idx
+}
+
+// RankCandidates performs O(1) index lookup + health/cooldown filtering + weighted HRW sticky ranking.
+func (idx *ChannelIndex) RankCandidates(req SelectRequest) ([]domain.Channel, error) {
+	if idx == nil || len(idx.enabled) == 0 {
+		return nil, ErrNoEligibleChannel
+	}
+	if req.Group == "" || req.Model == "" {
+		return RankCandidates(idx.enabled, req)
+	}
+
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	lg := strings.ToLower(strings.TrimSpace(req.Group))
+	lm := strings.ToLower(strings.TrimSpace(req.Model))
+
+	var exact []domain.Channel
+	if mMap := idx.byGroupExact[lg]; mMap != nil {
+		exact = mMap[lm]
+	}
+	wild := idx.byGroupWildcard[lg]
+	global := idx.globalWildcardGroup
+
+	// Zero-allocation fast path when exactly 1 pre-indexed exact channel matches and no wildcard buckets apply.
+	if len(exact) == 1 && len(wild) == 0 && len(global) == 0 {
+		ch := exact[0]
+		if (req.ExcludeIDs == nil || !req.ExcludeIDs[ch.ID]) && (ch.CooldownUntil == nil || !ch.CooldownUntil.After(now)) {
+			return exact, nil
+		}
+		return nil, ErrNoEligibleChannel
+	}
+	// Fast path when only 1 wildcard channel matches and no exact/global buckets apply.
+	if len(exact) == 0 && len(wild) == 1 && len(global) == 0 {
+		ch := wild[0]
+		if (req.ExcludeIDs == nil || !req.ExcludeIDs[ch.ID]) &&
+			(ch.CooldownUntil == nil || !ch.CooldownUntil.After(now)) &&
+			security.MatchPattern(ch.Models, req.Model) {
+			return wild, nil
+		}
+		return nil, ErrNoEligibleChannel
+	}
+
+	eligible := make([]domain.Channel, 0, len(exact)+len(wild)+len(global))
+	var seen map[string]struct{}
+	needDedup := len(exact) > 0 && (len(wild) > 0 || len(global) > 0)
+	if needDedup {
+		seen = make(map[string]struct{}, len(exact)+len(wild))
+	}
+
+	for _, ch := range exact {
+		if req.ExcludeIDs != nil && req.ExcludeIDs[ch.ID] {
+			continue
+		}
+		if ch.CooldownUntil != nil && ch.CooldownUntil.After(now) {
+			continue
+		}
+		if needDedup {
+			seen[ch.ID] = struct{}{}
+		}
+		eligible = append(eligible, ch)
+	}
+	for _, ch := range wild {
+		if needDedup {
+			if _, dup := seen[ch.ID]; dup {
+				continue
+			}
+		}
+		if req.ExcludeIDs != nil && req.ExcludeIDs[ch.ID] {
+			continue
+		}
+		if ch.CooldownUntil != nil && ch.CooldownUntil.After(now) {
+			continue
+		}
+		if !security.MatchPattern(ch.Models, req.Model) {
+			continue
+		}
+		if needDedup {
+			seen[ch.ID] = struct{}{}
+		}
+		eligible = append(eligible, ch)
+	}
+	for _, ch := range global {
+		if needDedup {
+			if _, dup := seen[ch.ID]; dup {
+				continue
+			}
+		}
+		if req.ExcludeIDs != nil && req.ExcludeIDs[ch.ID] {
+			continue
+		}
+		if ch.CooldownUntil != nil && ch.CooldownUntil.After(now) {
+			continue
+		}
+		if !security.MatchPattern(ch.Models, req.Model) {
+			continue
+		}
+		eligible = append(eligible, ch)
+	}
+
+	if len(eligible) == 0 {
+		return nil, ErrNoEligibleChannel
+	}
+	return orderEligible(eligible, req), nil
+}
+
 // RankCandidates filters and orders eligible upstream channels by health, priority tier, and weighted HRW affinity.
 func RankCandidates(channels []domain.Channel, req SelectRequest) ([]domain.Channel, error) {
 	now := req.Now
@@ -55,9 +225,29 @@ func RankCandidates(channels []domain.Channel, req SelectRequest) ([]domain.Chan
 	if len(eligible) == 0 {
 		return nil, ErrNoEligibleChannel
 	}
+	return orderEligible(eligible, req), nil
+}
 
-	sort.SliceStable(eligible, func(i, j int) bool {
-		a, b := eligible[i], eligible[j]
+type scoredChannel struct {
+	ch    domain.Channel
+	score float64
+}
+
+func orderEligible(eligible []domain.Channel, req SelectRequest) []domain.Channel {
+	if len(eligible) <= 1 {
+		return eligible
+	}
+	scored := make([]scoredChannel, len(eligible))
+	for i, ch := range eligible {
+		sc := 0.0
+		if req.StickyKey != "" {
+			sc = hrwScore(req.StickyKey, ch.ID, ch.Weight)
+		}
+		scored[i] = scoredChannel{ch: ch, score: sc}
+	}
+
+	sort.SliceStable(scored, func(i, j int) bool {
+		a, b := scored[i].ch, scored[j].ch
 		aHealthy := a.Status == domain.ChannelHealthy
 		bHealthy := b.Status == domain.ChannelHealthy
 		if aHealthy != bHealthy {
@@ -66,12 +256,8 @@ func RankCandidates(channels []domain.Channel, req SelectRequest) ([]domain.Chan
 		if a.Priority != b.Priority {
 			return a.Priority > b.Priority
 		}
-		if req.StickyKey != "" {
-			sa := hrwScore(req.StickyKey, a.ID, a.Weight)
-			sb := hrwScore(req.StickyKey, b.ID, b.Weight)
-			if sa != sb {
-				return sa > sb
-			}
+		if req.StickyKey != "" && scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
 		}
 		if a.Weight != b.Weight {
 			return a.Weight > b.Weight
@@ -79,10 +265,15 @@ func RankCandidates(channels []domain.Channel, req SelectRequest) ([]domain.Chan
 		return a.MedianTTFTMs < b.MedianTTFTMs
 	})
 
-	if req.MaxCandidates > 0 && len(eligible) > req.MaxCandidates {
-		eligible = eligible[:req.MaxCandidates]
+	limit := len(scored)
+	if req.MaxCandidates > 0 && limit > req.MaxCandidates {
+		limit = req.MaxCandidates
 	}
-	return eligible, nil
+	out := eligible[:limit]
+	for i := 0; i < limit; i++ {
+		out[i] = scored[i].ch
+	}
+	return out
 }
 
 // CooldownDuration computes exponential backoff with full jitter: 15s -> 30s -> 60s -> 120s -> 300s cap.
@@ -97,7 +288,6 @@ func CooldownDuration(failStreak int) time.Duration {
 	if base > 300*time.Second {
 		base = 300 * time.Second
 	}
-	// Full jitter in [base/2, base] so recovery never triggers thundering herds while always enforcing meaningful cooldown.
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	r := float64(binary.BigEndian.Uint64(b[:])) / float64(^uint64(0))

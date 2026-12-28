@@ -6,17 +6,19 @@ import (
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/domain"
+	"github.com/mixtusmax/norn-api/internal/router"
 )
 
 var (
-	ErrNotFound          = errors.New("record not found")
-	ErrAlreadyExists     = errors.New("record already exists")
-	ErrSetupCompleted    = errors.New("initial setup already completed")
-	ErrSpendCapExceeded  = errors.New("api key spend cap exceeded")
-	ErrLastRootProtected = errors.New("cannot suspend or demote the sole active root administrator")
-	ErrVoucherUsed       = errors.New("voucher already redeemed or voided")
-	ErrInviteInvalid     = errors.New("invite code is invalid, revoked, or exhausted")
-	ErrOrderAlreadyPaid  = errors.New("payment order already settled")
+	ErrNotFound            = errors.New("record not found")
+	ErrAlreadyExists       = errors.New("record already exists")
+	ErrSetupCompleted      = errors.New("initial setup already completed")
+	ErrSpendCapExceeded    = errors.New("api key spend cap exceeded")
+	ErrInsufficientBalance = errors.New("insufficient account balance")
+	ErrLastRootProtected   = errors.New("cannot suspend or demote the sole active root administrator")
+	ErrVoucherUsed         = errors.New("voucher already redeemed or voided")
+	ErrInviteInvalid       = errors.New("invite code is invalid, revoked, or exhausted")
+	ErrOrderAlreadyPaid    = errors.New("payment order already settled")
 )
 
 // Store defines the persistence boundary implemented by the dual SQLite/PostgreSQL SQLStore.
@@ -58,6 +60,7 @@ type Store interface {
 
 	// Channels (US2)
 	ListChannels(ctx context.Context) ([]domain.Channel, error)
+	ChannelIndex(ctx context.Context) (*router.ChannelIndex, error)
 	GetChannel(ctx context.Context, id string) (domain.Channel, error)
 	CreateChannel(ctx context.Context, ch domain.Channel) (domain.Channel, error)
 	UpdateChannel(ctx context.Context, ch domain.Channel, preserveKey bool) (domain.Channel, error)
@@ -71,6 +74,8 @@ type Store interface {
 	RevokeAPIKey(ctx context.Context, id string, requesterID string, isAdmin bool) error
 	ReserveKeyQuota(ctx context.Context, keyID string, reserveMicros int64) error
 	SettleKeyQuota(ctx context.Context, keyID string, userID string, reservedMicros int64, actualMicros int64) error
+	ReserveRequestQuota(ctx context.Context, keyID, userID string, capMicros, holdMicros int64) (QuotaReservation, error)
+	SettleRequestQuota(ctx context.Context, res QuotaReservation, actualMicros int64) error
 
 	// Models, Usage Logs & Settings (US5 + Feature 004)
 	ListModels(ctx context.Context) ([]domain.ModelPricing, error)

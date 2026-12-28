@@ -22,11 +22,15 @@ type Config struct {
 	MasterKey              string
 	AllowPrivateUpstreams  []netip.Prefix
 	TrustedProxies         []netip.Prefix
-	FailoverBudget         int
-	StickyWindowSec        int
-	MaxBodyBytes           int64
-	WebDir                 string
-	MetricsToken           string
+	FailoverBudget           int
+	StickyWindowSec          int
+	MaxBodyBytes             int64
+	UpstreamHeaderTimeoutSec int
+	SSEPingIntervalSec       int
+	MaxInFlight              int
+	MaxHeapMB                int
+	WebDir                   string
+	MetricsToken             string
 
 	// OAuth2 / OIDC SSO (Feature 005)
 	OAuthGitHubClientID     string
@@ -65,11 +69,15 @@ func Load() (Config, error) {
 		DataFile:        envString("NORN_DATA_FILE", "./data/norn.db"),
 		DatabaseURL:     strings.TrimSpace(os.Getenv("NORN_DATABASE_URL")),
 		MasterKey:       strings.TrimSpace(os.Getenv("NORN_MASTER_KEY")),
-		FailoverBudget:  envInt("NORN_FAILOVER_BUDGET", 2),
-		StickyWindowSec: envInt("NORN_STICKY_WINDOW_SEC", 900),
-		MaxBodyBytes:    envInt64("NORN_MAX_BODY_BYTES", 10<<20), // 10 MiB
-		WebDir:          envString("NORN_WEB_DIR", "./web/dist"),
-		MetricsToken:    strings.TrimSpace(os.Getenv("NORN_METRICS_TOKEN")),
+		FailoverBudget:           envInt("NORN_FAILOVER_BUDGET", 2),
+		StickyWindowSec:          envInt("NORN_STICKY_WINDOW_SEC", 900),
+		MaxBodyBytes:             envInt64("NORN_MAX_BODY_BYTES", 10<<20), // 10 MiB
+		UpstreamHeaderTimeoutSec: envInt("NORN_UPSTREAM_HEADER_TIMEOUT_SEC", 120),
+		SSEPingIntervalSec:       envInt("NORN_SSE_PING_INTERVAL_SEC", 15),
+		MaxInFlight:              envInt("NORN_MAX_INFLIGHT", 0),
+		MaxHeapMB:                envInt("NORN_MAX_HEAP_MB", 0),
+		WebDir:                   envString("NORN_WEB_DIR", "./web/dist"),
+		MetricsToken:             strings.TrimSpace(os.Getenv("NORN_METRICS_TOKEN")),
 
 		OAuthGitHubClientID:     strings.TrimSpace(os.Getenv("NORN_OAUTH_GITHUB_CLIENT_ID")),
 		OAuthGitHubClientSecret: strings.TrimSpace(os.Getenv("NORN_OAUTH_GITHUB_CLIENT_SECRET")),

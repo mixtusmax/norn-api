@@ -180,6 +180,9 @@ func (s *SQLStore) GrantUserCredit(ctx context.Context, userID string, deltaMicr
 	if deltaMicros <= 0 {
 		return domain.User{}, domain.WalletTransaction{}, errors.New("credit delta must be positive")
 	}
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.User{}, domain.WalletTransaction{}, err
@@ -222,6 +225,9 @@ func (s *SQLStore) GrantUserCredit(ctx context.Context, userID string, deltaMicr
 	}
 	if err := tx.Commit(); err != nil {
 		return domain.User{}, domain.WalletTransaction{}, err
+	}
+	if s.ledger != nil {
+		s.ledger.CreditUser(userID, deltaMicros)
 	}
 	u, err := s.GetUserByID(ctx, userID)
 	return u, wt, err
@@ -311,6 +317,9 @@ func (s *SQLStore) VoidVoucher(ctx context.Context, code string) error {
 
 // RedeemVoucher atomically claims an unused voucher using conditional SQL update (guarantees SC-001 under concurrency).
 func (s *SQLStore) RedeemVoucher(ctx context.Context, userID, username, code string) (domain.User, domain.WalletTransaction, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	norm := strings.ToUpper(strings.TrimSpace(code))
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
@@ -373,6 +382,9 @@ func (s *SQLStore) RedeemVoucher(ctx context.Context, userID, username, code str
 
 	if err := tx.Commit(); err != nil {
 		return domain.User{}, domain.WalletTransaction{}, err
+	}
+	if s.ledger != nil {
+		s.ledger.CreditUser(userID, valueMicros)
 	}
 	u, err := s.GetUserByID(ctx, userID)
 	return u, wt, err
@@ -516,24 +528,6 @@ func (s *SQLStore) GetAnalytics(ctx context.Context, userID string, includeAll b
 	now := time.Now().UTC()
 	since := now.Add(-time.Duration(days) * 24 * time.Hour)
 
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if includeAll {
-		rows, err = s.db.QueryContext(ctx, s.q(`
-			SELECT created_at, model, status_code, input_tokens, cache_read_tokens, output_tokens, cost_micros
-			FROM usage_logs WHERE created_at >= ? ORDER BY created_at ASC`), since.Format(time.RFC3339Nano))
-	} else {
-		rows, err = s.db.QueryContext(ctx, s.q(`
-			SELECT created_at, model, status_code, input_tokens, cache_read_tokens, output_tokens, cost_micros
-			FROM usage_logs WHERE user_id = ? AND created_at >= ? ORDER BY created_at ASC`), userID, since.Format(time.RFC3339Nano))
-	}
-	if err != nil {
-		return domain.AnalyticsReport{}, err
-	}
-	defer rows.Close()
-
 	// Seed daily buckets so chart always renders smooth chronological timeline even on empty DB
 	numBuckets := days
 	if numBuckets == 1 {
@@ -551,74 +545,164 @@ func (s *SQLStore) GetAnalytics(ctx context.Context, userID string, includeAll b
 	}
 
 	modelMap := make(map[string]*domain.ModelAttribution)
-	minuteHits := make(map[string]int)
 
 	var (
-		totalReqs, errReqs       int
-		totalIn, totalCacheRead  int64
-		totalOut, totalCostMic   int64
+		totalReqs, errReqs      int
+		totalIn, totalCacheRead int64
+		totalOut, totalCostMic  int64
+		peakRPM                 int
 	)
 
-	for rows.Next() {
-		var (
-			cAt, model                  string
-			status, inTok, crTok, outTk int
-			costMic                     int64
-		)
-		if err := rows.Scan(&cAt, &model, &status, &inTok, &crTok, &outTk, &costMic); err != nil {
-			return domain.AnalyticsReport{}, err
-		}
-		ts, _ := time.Parse(time.RFC3339Nano, cAt)
-		totalReqs++
-		if status >= 400 {
-			errReqs++
-		}
-		totalIn += int64(inTok)
-		totalCacheRead += int64(crTok)
-		totalOut += int64(outTk)
-		totalCostMic += costMic
+	// Fast O(hours * models) query against pre-aggregated usage_hourly_rollups
+	bucketSince := since.Truncate(time.Hour).Format(time.RFC3339)
+	var (
+		rRows *sql.Rows
+		err   error
+	)
+	if includeAll {
+		rRows, err = s.db.QueryContext(ctx, s.q(`
+			SELECT bucket_ts, model, requests, error_requests, input_tokens, cache_read_tokens, output_tokens, cost_micros
+			FROM usage_hourly_rollups WHERE bucket_ts >= ? ORDER BY bucket_ts ASC`), bucketSince)
+	} else {
+		rRows, err = s.db.QueryContext(ctx, s.q(`
+			SELECT bucket_ts, model, requests, error_requests, input_tokens, cache_read_tokens, output_tokens, cost_micros
+			FROM usage_hourly_rollups WHERE user_id = ? AND bucket_ts >= ? ORDER BY bucket_ts ASC`), userID, bucketSince)
+	}
+	if err == nil {
+		hourHits := make(map[string]int)
+		for rRows.Next() {
+			var (
+				bTS, model             string
+				reqs, errs             int
+				inTok, crTok, outTk, c int64
+			)
+			if scanErr := rRows.Scan(&bTS, &model, &reqs, &errs, &inTok, &crTok, &outTk, &c); scanErr != nil {
+				rRows.Close()
+				return domain.AnalyticsReport{}, scanErr
+			}
+			ts, _ := time.Parse(time.RFC3339, bTS)
+			totalReqs += reqs
+			errReqs += errs
+			totalIn += inTok
+			totalCacheRead += crTok
+			totalOut += outTk
+			totalCostMic += c
+			hourHits[bTS] += reqs
 
-		minKey := ts.Format("2006-01-02T15:04")
-		minuteHits[minKey]++
+			dKey := ts.Format("Jan 02")
+			if pt, ok := dayMap[dKey]; ok {
+				usd := domain.MicrosToUSD(c)
+				pt.TotalUSD += usd
+				lm := strings.ToLower(model)
+				switch {
+				case strings.Contains(lm, "claude"):
+					pt.Claude += usd
+				case strings.Contains(lm, "gpt"):
+					pt.GPT += usd
+				case strings.Contains(lm, "gemini"):
+					pt.Gemini += usd
+				case strings.Contains(lm, "deepseek"):
+					pt.DeepSeek += usd
+				default:
+					pt.Other += usd
+				}
+			}
 
-		dKey := ts.Format("Jan 02")
-		if pt, ok := dayMap[dKey]; ok {
-			usd := domain.MicrosToUSD(costMic)
-			pt.TotalUSD += usd
-			lm := strings.ToLower(model)
-			switch {
-			case strings.Contains(lm, "claude"):
-				pt.Claude += usd
-			case strings.Contains(lm, "gpt"):
-				pt.GPT += usd
-			case strings.Contains(lm, "gemini"):
-				pt.Gemini += usd
-			case strings.Contains(lm, "deepseek"):
-				pt.DeepSeek += usd
-			default:
-				pt.Other += usd
+			attr, ok := modelMap[model]
+			if !ok {
+				attr = &domain.ModelAttribution{Model: model}
+				modelMap[model] = attr
+			}
+			attr.Requests += reqs
+			attr.InputTokens += inTok
+			attr.CacheReadTokens += crTok
+			attr.OutputTokens += outTk
+			attr.CostUSD += domain.MicrosToUSD(c)
+		}
+		_ = rRows.Close()
+		for _, hc := range hourHits {
+			rpm := (hc + 59) / 60
+			if rpm > peakRPM {
+				peakRPM = rpm
 			}
 		}
+	}
 
-		attr, ok := modelMap[model]
-		if !ok {
-			attr = &domain.ModelAttribution{Model: model}
-			modelMap[model] = attr
+	// Fallback to raw usage_logs only if rollups are empty (legacy pre-rollup DBs)
+	if totalReqs == 0 {
+		var rows *sql.Rows
+		if includeAll {
+			rows, err = s.db.QueryContext(ctx, s.q(`
+				SELECT created_at, model, status_code, input_tokens, cache_read_tokens, output_tokens, cost_micros
+				FROM usage_logs WHERE created_at >= ? ORDER BY created_at ASC`), since.Format(time.RFC3339Nano))
+		} else {
+			rows, err = s.db.QueryContext(ctx, s.q(`
+				SELECT created_at, model, status_code, input_tokens, cache_read_tokens, output_tokens, cost_micros
+				FROM usage_logs WHERE user_id = ? AND created_at >= ? ORDER BY created_at ASC`), userID, since.Format(time.RFC3339Nano))
 		}
-		attr.Requests++
-		attr.InputTokens += int64(inTok)
-		attr.CacheReadTokens += int64(crTok)
-		attr.OutputTokens += int64(outTk)
-		attr.CostUSD += domain.MicrosToUSD(costMic)
-	}
-	if err := rows.Err(); err != nil {
-		return domain.AnalyticsReport{}, err
-	}
+		if err != nil {
+			return domain.AnalyticsReport{}, err
+		}
+		defer rows.Close()
 
-	peakRPM := 0
-	for _, c := range minuteHits {
-		if c > peakRPM {
-			peakRPM = c
+		minuteHits := make(map[string]int)
+		for rows.Next() {
+			var (
+				cAt, model                  string
+				status, inTok, crTok, outTk int
+				costMic                     int64
+			)
+			if err := rows.Scan(&cAt, &model, &status, &inTok, &crTok, &outTk, &costMic); err != nil {
+				return domain.AnalyticsReport{}, err
+			}
+			ts, _ := time.Parse(time.RFC3339Nano, cAt)
+			totalReqs++
+			if status >= 400 {
+				errReqs++
+			}
+			totalIn += int64(inTok)
+			totalCacheRead += int64(crTok)
+			totalOut += int64(outTk)
+			totalCostMic += costMic
+			minuteHits[ts.Format("2006-01-02T15:04")]++
+
+			dKey := ts.Format("Jan 02")
+			if pt, ok := dayMap[dKey]; ok {
+				usd := domain.MicrosToUSD(costMic)
+				pt.TotalUSD += usd
+				lm := strings.ToLower(model)
+				switch {
+				case strings.Contains(lm, "claude"):
+					pt.Claude += usd
+				case strings.Contains(lm, "gpt"):
+					pt.GPT += usd
+				case strings.Contains(lm, "gemini"):
+					pt.Gemini += usd
+				case strings.Contains(lm, "deepseek"):
+					pt.DeepSeek += usd
+				default:
+					pt.Other += usd
+				}
+			}
+
+			attr, ok := modelMap[model]
+			if !ok {
+				attr = &domain.ModelAttribution{Model: model}
+				modelMap[model] = attr
+			}
+			attr.Requests++
+			attr.InputTokens += int64(inTok)
+			attr.CacheReadTokens += int64(crTok)
+			attr.OutputTokens += int64(outTk)
+			attr.CostUSD += domain.MicrosToUSD(costMic)
+		}
+		if err := rows.Err(); err != nil {
+			return domain.AnalyticsReport{}, err
+		}
+		for _, c := range minuteHits {
+			if c > peakRPM {
+				peakRPM = c
+			}
 		}
 	}
 	cacheRatio := 0.0

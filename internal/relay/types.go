@@ -49,6 +49,7 @@ type PipelineOptions struct {
 	StrictToolSchema         bool
 	StripReasoningLegacy     bool
 	PreserveCacheBreakpoints bool
+	SSEPingIntervalMs        int
 }
 
 // CanonicalMessage is the RelayKit protocol-neutral message representation supporting both plain text and rich parts.
