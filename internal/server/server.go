@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,10 +30,13 @@ type Server struct {
 	metrics      *observability.Metrics
 	upstreamHTTP *http.Client
 	probeHTTP    *http.Client
-	startedAt    time.Time
-	lowBalMu     sync.Mutex
-	lowBalSent   map[string]time.Time
-	mux          *http.ServeMux
+	startedAt      time.Time
+	lowBalMu       sync.Mutex
+	lowBalSent     map[string]time.Time
+	healthWriteMu  sync.Mutex
+	healthLastSync map[string]time.Time
+	decryptCache   sync.Map
+	mux            *http.ServeMux
 }
 
 // New constructs a hardened HTTP Server ready to serve gateway & console traffic.
@@ -42,22 +47,42 @@ func New(cfg config.Config, store storage.Store) (*Server, error) {
 	}
 	now := time.Now().UTC()
 	s := &Server{
-		cfg:          cfg,
-		store:        store,
-		box:          box,
-		limiter:      security.NewGCRALimiter(),
-		metrics:      observability.NewMetrics(now),
-		upstreamHTTP: security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 0), // streaming uses request context
-		probeHTTP:    security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 10*time.Second),
-		startedAt:    now,
-		lowBalSent:   make(map[string]time.Time),
-		mux:          http.NewServeMux(),
+		cfg:            cfg,
+		store:          store,
+		box:            box,
+		limiter:        security.NewGCRALimiter(),
+		metrics:        observability.NewMetrics(now),
+		upstreamHTTP:   security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 0), // streaming uses request context
+		probeHTTP:      security.NewSSRFProtectedClient(cfg.AllowPrivateUpstreams, 10*time.Second),
+		startedAt:      now,
+		lowBalSent:     make(map[string]time.Time),
+		healthLastSync: make(map[string]time.Time),
+		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s, nil
 }
 
+// decryptChannelKey caches AES-256-GCM decryptions keyed by ciphertext (each rotation uses a fresh random 96-bit nonce).
+func (s *Server) decryptChannelKey(encryptedKey string) (string, error) {
+	if v, ok := s.decryptCache.Load(encryptedKey); ok {
+		return v.(string), nil
+	}
+	plain, err := s.box.Decrypt(encryptedKey)
+	if err != nil {
+		return "", err
+	}
+	s.decryptCache.Store(encryptedKey, plain)
+	return plain, nil
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("panic recovered on %s %s: %v", r.Method, r.URL.Path, rec)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+		}
+	}()
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -76,6 +101,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg.MaxBodyBytes > 0 && r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	}
+	if len(s.cfg.TrustedProxies) > 0 {
+		r = r.WithContext(context.WithValue(r.Context(), ctxClientIPKey, s.resolveClientIP(r)))
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -174,12 +202,16 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(clean, "..") {
 			target := filepath.Join(s.cfg.WebDir, clean)
 			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				if strings.HasPrefix(clean, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				http.ServeFile(w, r, target)
 				return
 			}
 		}
 		index := filepath.Join(s.cfg.WebDir, "index.html")
 		if _, err := os.Stat(index); err == nil {
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFile(w, r, index)
 			return
 		}

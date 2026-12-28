@@ -42,6 +42,7 @@ func (s *SQLStore) CreateModel(ctx context.Context, m domain.ModelPricing) (doma
 		}
 		return domain.ModelPricing{}, err
 	}
+	s.cache.invalidateModels()
 	return s.GetModel(ctx, m.ID)
 }
 
@@ -77,6 +78,7 @@ func (s *SQLStore) UpdateModel(ctx context.Context, m domain.ModelPricing) (doma
 	if n, _ := res.RowsAffected(); n == 0 {
 		return domain.ModelPricing{}, ErrNotFound
 	}
+	s.cache.invalidateModels()
 	return s.GetModel(ctx, m.ID)
 }
 
@@ -88,6 +90,7 @@ func (s *SQLStore) DeleteModel(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.cache.invalidateModels()
 	return nil
 }
 

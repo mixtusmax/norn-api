@@ -5,15 +5,26 @@ import (
 	"time"
 )
 
-// GCRALimiter implements the Generic Cell Rate Algorithm (smooth leaky-bucket rate limiting without window spikes).
-type GCRALimiter struct {
+const gcraShardCount = 64
+
+type gcraShard struct {
 	mu   sync.Mutex
 	tats map[string]time.Time
 }
 
-// NewGCRALimiter creates an in-memory GCRA limiter.
+// GCRALimiter implements a 64-shard lock-striped Generic Cell Rate Algorithm limiter
+// (smooth leaky-bucket rate limiting without window spikes or single-mutex contention).
+type GCRALimiter struct {
+	shards [gcraShardCount]gcraShard
+}
+
+// NewGCRALimiter creates an in-memory sharded GCRA limiter.
 func NewGCRALimiter() *GCRALimiter {
-	return &GCRALimiter{tats: make(map[string]time.Time)}
+	g := &GCRALimiter{}
+	for i := range g.shards {
+		g.shards[i].tats = make(map[string]time.Time, 64)
+	}
+	return g
 }
 
 // Allow checks whether key may perform one request at ratePerMinute with burst capacity.
@@ -32,10 +43,11 @@ func (g *GCRALimiter) Allow(key string, ratePerMinute int, burst int, now time.T
 	emissionInterval := time.Minute / time.Duration(ratePerMinute)
 	delayTolerance := emissionInterval * time.Duration(burst-1)
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	sh := &g.shards[fnv1aShard(key)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 
-	tat, ok := g.tats[key]
+	tat, ok := sh.tats[key]
 	if !ok || tat.Before(now) {
 		tat = now
 	}
@@ -43,16 +55,28 @@ func (g *GCRALimiter) Allow(key string, ratePerMinute int, burst int, now time.T
 	if now.Before(allowAt) {
 		return false, allowAt.Sub(now)
 	}
-	g.tats[key] = tat.Add(emissionInterval)
+	sh.tats[key] = tat.Add(emissionInterval)
 
-	// Opportunistic pruning when map grows large
-	if len(g.tats) > 10_000 {
+	if len(sh.tats) > 512 {
 		cutoff := now.Add(-5 * time.Minute)
-		for k, v := range g.tats {
+		for k, v := range sh.tats {
 			if v.Before(cutoff) {
-				delete(g.tats, k)
+				delete(sh.tats, k)
 			}
 		}
 	}
 	return true, 0
+}
+
+func fnv1aShard(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	var h uint64 = offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h & (gcraShardCount - 1)
 }

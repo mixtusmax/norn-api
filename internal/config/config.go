@@ -21,6 +21,7 @@ type Config struct {
 	DatabaseURL            string
 	MasterKey              string
 	AllowPrivateUpstreams  []netip.Prefix
+	TrustedProxies         []netip.Prefix
 	FailoverBudget         int
 	StickyWindowSec        int
 	MaxBodyBytes           int64
@@ -101,6 +102,13 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("invalid NORN_ALLOW_PRIVATE_UPSTREAMS: %w", err)
 		}
 		cfg.AllowPrivateUpstreams = prefixes
+	}
+	if rawProxies := strings.TrimSpace(os.Getenv("NORN_TRUSTED_PROXIES")); rawProxies != "" {
+		prefixes, err := ParseCIDRList(rawProxies)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid NORN_TRUSTED_PROXIES: %w", err)
+		}
+		cfg.TrustedProxies = prefixes
 	}
 
 	if cfg.MasterKey == "" {

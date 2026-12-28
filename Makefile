@@ -6,7 +6,7 @@ LDFLAGS := -s -w \
 	-X github.com/mixtusmax/norn-api/internal/version.Commit=$(COMMIT) \
 	-X github.com/mixtusmax/norn-api/internal/version.BuildDate=$(DATE)
 
-.PHONY: dev-api dev-web build build-web build-api test vet clean docker-build docker-up docker-down release-binaries
+.PHONY: dev-api dev-web build build-web build-api test vet bench clean docker-build docker-up docker-down release-binaries
 
 dev-api:
 	go run ./cmd/norn-api
@@ -29,6 +29,10 @@ vet:
 
 test:
 	go test -v -race ./...
+
+bench:
+	go run ./cmd/norn-bench -c 500 -n 10000
+	go run ./cmd/norn-bench -c 500 -n 10000 -stream
 
 clean:
 	rm -rf bin dist web/dist

@@ -16,6 +16,9 @@ import (
 // ── Multi-User Governance (US1) ──────────────────────────────────────────────
 
 func (s *SQLStore) ListUsers(ctx context.Context) ([]domain.User, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, quota_micros,
 		       active, totp_enabled, totp_secret_enc, totp_last_step, last_seen_at, created_at, updated_at
@@ -135,6 +138,7 @@ func (s *SQLStore) UpdateUser(ctx context.Context, id string, role domain.UserRo
 	if err := tx.Commit(); err != nil {
 		return domain.User{}, err
 	}
+	s.cache.invalidateAllAPIKeys()
 	return s.GetUserByID(ctx, id)
 }
 
@@ -493,6 +497,9 @@ func (s *SQLStore) ListAuditLogs(ctx context.Context, userID string, includeAll 
 // ── Usage Analytics Aggregation (US5) ────────────────────────────────────────
 
 func (s *SQLStore) GetAnalytics(ctx context.Context, userID string, includeAll bool, window string) (domain.AnalyticsReport, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	days := 7
 	switch strings.ToUpper(strings.TrimSpace(window)) {
 	case "24H":

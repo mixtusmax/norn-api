@@ -24,6 +24,8 @@ import (
 type SQLStore struct {
 	db       *sql.DB
 	postgres bool
+	cache    *hotCache
+	batch    *writeBatcher
 }
 
 // Open initializes the configured database backend, applies idempotent migrations, and seeds defaults.
@@ -52,7 +54,7 @@ func Open(ctx context.Context, cfg config.Config) (*SQLStore, error) {
 		}
 		dsn := path
 		if path != ":memory:" {
-			dsn = path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+			dsn = path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(268435456)"
 		} else {
 			dsn = "file::memory:?cache=shared&_pragma=foreign_keys(ON)"
 		}
@@ -60,7 +62,7 @@ func Open(ctx context.Context, cfg config.Config) (*SQLStore, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open sqlite: %w", err)
 		}
-		// Single writer pool prevents SQLITE_BUSY under concurrent race tests while WAL handles readers smoothly.
+		// Single writer pool prevents SQLITE_BUSY under concurrent race tests while WAL + hotCache + writeBatcher handle ultra-high throughput.
 		db.SetMaxOpenConns(1)
 	}
 
@@ -69,15 +71,21 @@ func Open(ctx context.Context, cfg config.Config) (*SQLStore, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	s := &SQLStore{db: db, postgres: postgres}
+	s := &SQLStore{db: db, postgres: postgres, cache: newHotCache()}
 	if err := s.migrate(ctx, cfg); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	s.batch = newWriteBatcher(s)
 	return s, nil
 }
 
-func (s *SQLStore) Close() error                 { return s.db.Close() }
+func (s *SQLStore) Close() error {
+	if s.batch != nil {
+		s.batch.Close()
+	}
+	return s.db.Close()
+}
 func (s *SQLStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 func (s *SQLStore) Dialect() string {
 	if s.postgres {
@@ -421,10 +429,14 @@ func (s *SQLStore) CreateRootAdminOnce(ctx context.Context, u domain.User, siteN
 	if err := tx.Commit(); err != nil {
 		return domain.User{}, err
 	}
+	s.cache.invalidateSettings()
 	return u, nil
 }
 
 func (s *SQLStore) GetUserByID(ctx context.Context, id string) (domain.User, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	return s.scanUser(s.db.QueryRowContext(ctx, s.q(`
 		SELECT id, username, email, role, tenant_group, password_hash, balance_micros, spent_micros, quota_micros,
 		       active, totp_enabled, totp_secret_enc, totp_last_step, last_seen_at, created_at, updated_at
@@ -507,6 +519,10 @@ func (s *SQLStore) DeleteSessionByTokenHash(ctx context.Context, tokenHash strin
 // ── Channels ─────────────────────────────────────────────────────────────────
 
 func (s *SQLStore) ListChannels(ctx context.Context) ([]domain.Channel, error) {
+	now := time.Now().UTC()
+	if chs, ok := s.cache.getChannels(now); ok {
+		return chs, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, provider, protocol, base_url, encrypted_key, key_hint, groups_json, models_json,
 		       status, status_detail, priority, weight, median_ttft_ms, fail_streak, cooldown_until, created_at, updated_at
@@ -523,7 +539,11 @@ func (s *SQLStore) ListChannels(ctx context.Context) ([]domain.Channel, error) {
 		}
 		out = append(out, ch)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.cache.setChannels(out, now)
+	return out, nil
 }
 
 func (s *SQLStore) GetChannel(ctx context.Context, id string) (domain.Channel, error) {
@@ -590,6 +610,7 @@ func (s *SQLStore) CreateChannel(ctx context.Context, ch domain.Channel) (domain
 		}
 		return domain.Channel{}, err
 	}
+	s.cache.invalidateChannels()
 	return ch, nil
 }
 
@@ -627,6 +648,7 @@ func (s *SQLStore) UpdateChannel(ctx context.Context, ch domain.Channel, preserv
 	if n, _ := res.RowsAffected(); n == 0 {
 		return domain.Channel{}, ErrNotFound
 	}
+	s.cache.invalidateChannels()
 	return s.GetChannel(ctx, ch.ID)
 }
 
@@ -638,6 +660,7 @@ func (s *SQLStore) DeleteChannel(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.cache.invalidateChannels()
 	return nil
 }
 
@@ -658,12 +681,18 @@ func (s *SQLStore) UpdateChannelHealth(ctx context.Context, id string, status do
 		WHERE id = ?`),
 		string(status), detail, ttftMs, ttftMs, failStreak, cd, now, id,
 	)
+	if err == nil {
+		s.cache.invalidateChannels()
+	}
 	return err
 }
 
 // ── API Keys & Atomic Quota Reservation ──────────────────────────────────────
 
 func (s *SQLStore) ListAPIKeys(ctx context.Context, userID string, includeAll bool) ([]domain.APIKey, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	var (
 		rows *sql.Rows
 		err  error
@@ -695,6 +724,10 @@ func (s *SQLStore) ListAPIKeys(ctx context.Context, userID string, includeAll bo
 }
 
 func (s *SQLStore) LookupActiveAPIKeyByHash(ctx context.Context, keyHash string) (domain.APIKey, error) {
+	now := time.Now().UTC()
+	if cached, ok := s.cache.getAPIKey(keyHash, now); ok && cached.CapMicros == 0 {
+		return cached, nil
+	}
 	// Join users to guarantee suspended user accounts lose gateway access immediately with zero grace window (SC-002).
 	row := s.db.QueryRowContext(ctx, s.q(`
 		SELECT k.id, k.user_id, k.name, k.prefix, k.key_hash, k.tenant_group, k.allowed_models_json,
@@ -705,6 +738,9 @@ func (s *SQLStore) LookupActiveAPIKeyByHash(ctx context.Context, keyHash string)
 	k, err := scanAPIKey(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.APIKey{}, ErrNotFound
+	}
+	if err == nil && k.CapMicros == 0 {
+		s.cache.setAPIKey(keyHash, k, now)
 	}
 	return k, err
 }
@@ -772,6 +808,7 @@ func (s *SQLStore) RevokeAPIKey(ctx context.Context, id string, requesterID stri
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.cache.invalidateAllAPIKeys()
 	return nil
 }
 
@@ -795,8 +832,17 @@ func (s *SQLStore) ReserveKeyQuota(ctx context.Context, keyID string, reserveMic
 	return nil
 }
 
-// SettleKeyQuota releases reservation and adds exact settled micro-dollar cost atomically to api_keys and users.
+// SettleKeyQuota releases reservation and adds exact settled micro-dollar cost atomically to api_keys and users
+// (deducting prepaid balance_micros). Uncapped keys (reservedMicros == 0) flow through the micro-batch writer.
 func (s *SQLStore) SettleKeyQuota(ctx context.Context, keyID string, userID string, reservedMicros int64, actualMicros int64) error {
+	if reservedMicros == 0 && s.batch != nil {
+		s.batch.enqueueSettlement(keyID, userID, actualMicros)
+		return nil
+	}
+	return s.settleKeyQuotaDirect(ctx, keyID, userID, reservedMicros, actualMicros)
+}
+
+func (s *SQLStore) settleKeyQuotaDirect(ctx context.Context, keyID string, userID string, reservedMicros int64, actualMicros int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -819,13 +865,84 @@ func (s *SQLStore) SettleKeyQuota(ctx context.Context, keyID string, userID stri
 	}
 	if userID != "" && actualMicros > 0 {
 		_, err = tx.ExecContext(ctx, s.q(`
-			UPDATE users SET spent_micros = spent_micros + ?, updated_at = ? WHERE id = ?`),
-			actualMicros, now, userID,
+			UPDATE users
+			SET spent_micros = spent_micros + ?,
+			    balance_micros = CASE WHEN balance_micros >= ? THEN balance_micros - ? ELSE 0 END,
+			    updated_at = ?
+			WHERE id = ?`),
+			actualMicros, actualMicros, actualMicros, now, userID,
 		)
 		if err != nil {
 			return err
 		}
 	}
+	return tx.Commit()
+}
+
+func (s *SQLStore) flushBatchTx(ctx context.Context, logs []domain.UsageLog, settlements []pendingSettlement) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(logs) > 0 {
+		stmt, err := tx.PrepareContext(ctx, s.q(`
+			INSERT INTO usage_logs (id, created_at, user_id, api_key_id, api_key_name, model, channel_id, channel_name,
+			                        inbound_protocol, status_code, status_label, retried, ttft_ms, duration_ms,
+			                        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_micros, error_summary)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`))
+		if err != nil {
+			return err
+		}
+		for _, e := range logs {
+			retried := 0
+			if e.Retried {
+				retried = 1
+			}
+			ts := e.CreatedAt
+			if ts.IsZero() {
+				ts = time.Now().UTC()
+			}
+			_, _ = stmt.ExecContext(ctx,
+				e.ID, ts.UTC().Format(time.RFC3339Nano), e.UserID, e.APIKeyID, e.APIKeyName, e.Model, e.ChannelID, e.ChannelName,
+				string(e.InboundProtocol), e.StatusCode, e.StatusLabel, retried, e.TTFTMs, e.DurationMs,
+				e.InputTokens, e.CacheReadTokens, e.CacheWriteTokens, e.OutputTokens, e.CostMicros, e.ErrorSummary,
+			)
+		}
+		_ = stmt.Close()
+	}
+
+	if len(settlements) > 0 {
+		keyAgg := make(map[string]int64, 16)
+		userAgg := make(map[string]int64, 16)
+		for _, st := range settlements {
+			if st.keyID != "" && st.keyID != "playground" {
+				keyAgg[st.keyID] += st.actualMicros
+			}
+			if st.userID != "" && st.actualMicros > 0 {
+				userAgg[st.userID] += st.actualMicros
+			}
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		for kid, delta := range keyAgg {
+			_, _ = tx.ExecContext(ctx, s.q(`
+				UPDATE api_keys SET spent_micros = spent_micros + ?, last_used_at = ? WHERE id = ?`),
+				delta, now, kid,
+			)
+		}
+		for uid, delta := range userAgg {
+			_, _ = tx.ExecContext(ctx, s.q(`
+				UPDATE users
+				SET spent_micros = spent_micros + ?,
+				    balance_micros = CASE WHEN balance_micros >= ? THEN balance_micros - ? ELSE 0 END,
+				    updated_at = ?
+				WHERE id = ?`),
+				delta, delta, delta, now, uid,
+			)
+		}
+	}
+
 	return tx.Commit()
 }
 
@@ -852,6 +969,22 @@ func (s *SQLStore) ListModels(ctx context.Context) ([]domain.ModelPricing, error
 }
 
 func (s *SQLStore) GetModel(ctx context.Context, id string) (domain.ModelPricing, error) {
+	now := time.Now().UTC()
+	if m, found, cached := s.cache.getModel(id, now); cached {
+		if !found {
+			return domain.ModelPricing{}, ErrNotFound
+		}
+		return m, nil
+	}
+	if all, err := s.ListModels(ctx); err == nil {
+		s.cache.setModels(all, now)
+		if m, found, cached := s.cache.getModel(id, now); cached {
+			if !found {
+				return domain.ModelPricing{}, ErrNotFound
+			}
+			return m, nil
+		}
+	}
 	row := s.db.QueryRowContext(ctx, s.q(`
 		SELECT id, provider, context_window, input_per_1m_micros, output_per_1m_micros,
 		       cache_read_per_1m_micros, cache_write_per_1m_micros, capabilities_json, protocols_json, updated_at
@@ -886,6 +1019,14 @@ func scanModel(sc rowScanner) (domain.ModelPricing, error) {
 }
 
 func (s *SQLStore) AppendUsageLog(ctx context.Context, e domain.UsageLog) error {
+	if s.batch != nil {
+		s.batch.enqueueLog(e)
+		return nil
+	}
+	return s.appendUsageLogDirect(ctx, e)
+}
+
+func (s *SQLStore) appendUsageLogDirect(ctx context.Context, e domain.UsageLog) error {
 	retried := 0
 	if e.Retried {
 		retried = 1
@@ -906,6 +1047,9 @@ func (s *SQLStore) AppendUsageLog(ctx context.Context, e domain.UsageLog) error 
 }
 
 func (s *SQLStore) ListUsageLogs(ctx context.Context, userID string, includeAll bool, modelFilter string, limit int) ([]domain.UsageLog, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -960,6 +1104,9 @@ func (s *SQLStore) ListUsageLogs(ctx context.Context, userID string, includeAll 
 }
 
 func (s *SQLStore) GetOverviewStats(ctx context.Context, since time.Time) (OverviewStats, error) {
+	if s.batch != nil {
+		s.batch.Flush()
+	}
 	rows, err := s.db.QueryContext(ctx, s.q(`
 		SELECT status_code, ttft_ms, cost_micros FROM usage_logs WHERE created_at >= ?`),
 		since.UTC().Format(time.RFC3339Nano))
@@ -997,6 +1144,10 @@ func (s *SQLStore) GetOverviewStats(ctx context.Context, since time.Time) (Overv
 }
 
 func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, error) {
+	now := time.Now().UTC()
+	if ws, ok := s.cache.getSettings(now); ok {
+		return ws, nil
+	}
 	var (
 		ws                                                                        domain.WorkspaceSettings
 		failInt, cachInt, aliasInt, strictInt, stripInt, piiInt, regInt, invInt   int
@@ -1027,6 +1178,7 @@ func (s *SQLStore) GetSettings(ctx context.Context) (domain.WorkspaceSettings, e
 	ws.ModelAliases = make(map[string]string)
 	_ = json.Unmarshal([]byte(aliasesJSON), &ws.ModelAliases)
 	ws.UpdatedAt, _ = time.Parse(time.RFC3339Nano, uAt)
+	s.cache.setSettings(ws, now)
 	return ws, nil
 }
 
@@ -1089,5 +1241,6 @@ func (s *SQLStore) UpdateSettings(ctx context.Context, ws domain.WorkspaceSettin
 	if err != nil {
 		return domain.WorkspaceSettings{}, err
 	}
+	s.cache.invalidateSettings()
 	return s.GetSettings(ctx)
 }

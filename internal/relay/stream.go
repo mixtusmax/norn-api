@@ -264,7 +264,12 @@ func streamTranslate(
 		return nil
 	}
 
-	reader := bufio.NewReaderSize(resp.Body, 32*1024)
+	reader := sseReaderPool.Get().(*bufio.Reader)
+	reader.Reset(resp.Body)
+	defer func() {
+		reader.Reset(nil)
+		sseReaderPool.Put(reader)
+	}()
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {

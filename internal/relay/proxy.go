@@ -8,12 +8,37 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mixtusmax/norn-api/internal/billing"
 	"github.com/mixtusmax/norn-api/internal/domain"
 	"github.com/mixtusmax/norn-api/internal/router"
 )
+
+var sseReaderPool = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 32*1024) },
+}
+
+var bodyBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
+
+func readBodyPooled(r io.Reader, limit int64) ([]byte, error) {
+	buf := bodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 256*1024 {
+			bodyBufPool.Put(buf)
+		}
+	}()
+	if _, err := io.Copy(buf, io.LimitReader(r, limit)); err != nil {
+		return nil, err
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
+}
 
 // ChannelSecretResolver decrypts an upstream channel's API key on demand right before dialing.
 type ChannelSecretResolver func(encryptedKey string) (string, error)
@@ -154,7 +179,7 @@ func Forward(
 			return res
 		}
 
-		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		rawResp, readErr := readBodyPooled(resp.Body, 16<<20)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			if ctx.Err() != nil {
@@ -229,7 +254,12 @@ func streamPassthrough(ctx context.Context, w http.ResponseWriter, resp *http.Re
 	}
 
 	var usage billing.Usage
-	reader := bufio.NewReaderSize(resp.Body, 32*1024)
+	reader := sseReaderPool.Get().(*bufio.Reader)
+	reader.Reset(resp.Body)
+	defer func() {
+		reader.Reset(nil)
+		sseReaderPool.Put(reader)
+	}()
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {

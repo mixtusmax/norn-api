@@ -108,12 +108,14 @@ func NewSSRFProtectedClient(allowPrivate []netip.Prefix, timeout time.Duration) 
 
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
-		MaxIdleConns:          128,
-		MaxIdleConnsPerHost:   32,
+		MaxIdleConns:          2048,
+		MaxIdleConnsPerHost:   512,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		WriteBufferSize:       32 << 10,
+		ReadBufferSize:        32 << 10,
 	}
 
 	return &http.Client{

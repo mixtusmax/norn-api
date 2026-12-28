@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -279,12 +280,56 @@ func (s *Server) issueSessionCookie(w http.ResponseWriter, r *http.Request, user
 	return nil
 }
 
+const ctxClientIPKey ctxKey = "client_ip"
+
 func clientIP(r *http.Request) string {
+	if ip, ok := r.Context().Value(ctxClientIPKey).(string); ok && ip != "" {
+		return ip
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+func (s *Server) resolveClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if len(s.cfg.TrustedProxies) == 0 {
+		return host
+	}
+	remoteAddr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil || !isTrustedProxy(remoteAddr, s.cfg.TrustedProxies) {
+		return host
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if addr, err := netip.ParseAddr(cand); err == nil && !isTrustedProxy(addr, s.cfg.TrustedProxies) {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, err := netip.ParseAddr(xri); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	return host
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	addr = addr.Unmap()
+	for _, pfx := range trusted {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func isHTTPS(r *http.Request, origin string) bool {

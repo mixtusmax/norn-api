@@ -171,7 +171,7 @@ func (s *Server) handleGatewayInvoke(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	reqID := security.GenerateID("norn")
-	res := relay.Forward(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.box.Decrypt, s.recordChannelHealth)
+	res := relay.Forward(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.decryptChannelKey, s.recordChannelHealth)
 
 	pricing, _ := s.store.GetModel(context.Background(), req.Model)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
@@ -293,7 +293,7 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 	}
 
 	reqID := security.GenerateID("norn")
-	res := relay.ForwardEmbeddings(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.box.Decrypt, s.recordChannelHealth)
+	res := relay.ForwardEmbeddings(r.Context(), s.upstreamHTTP, w, reqID, req, candidates, retryBudget, s.decryptChannelKey, s.recordChannelHealth)
 
 	pricing, _ := s.store.GetModel(context.Background(), req.Model)
 	costMicros := billing.CalculateCostMicros(pricing, res.Usage, keyRec.TenantGroup)
@@ -329,11 +329,23 @@ func (s *Server) handleGatewayEmbeddings(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) recordChannelHealth(ctx context.Context, ch domain.Channel, healthy bool, detail string, ttftMs int, cooldown *time.Time) {
 	bg := context.Background()
-	if healthy {
-		_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelHealthy, "Healthy", ttftMs, 0, nil)
+	if !healthy {
+		_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelDegraded, detail, 0, ch.FailStreak+1, cooldown)
 		return
 	}
-	_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelDegraded, detail, 0, ch.FailStreak+1, cooldown)
+	// Debounce steady-state healthy TTFT writes to once every 10s per channel to eliminate hot-path DB write contention.
+	if ch.Status == domain.ChannelHealthy && ch.FailStreak == 0 {
+		now := time.Now().UTC()
+		s.healthWriteMu.Lock()
+		last := s.healthLastSync[ch.ID]
+		if now.Sub(last) < 10*time.Second {
+			s.healthWriteMu.Unlock()
+			return
+		}
+		s.healthLastSync[ch.ID] = now
+		s.healthWriteMu.Unlock()
+	}
+	_ = s.store.UpdateChannelHealth(bg, ch.ID, domain.ChannelHealthy, "Healthy", ttftMs, 0, nil)
 }
 
 func extractGatewayKey(r *http.Request) string {
